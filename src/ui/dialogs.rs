@@ -1,0 +1,555 @@
+//! Formulir dan konfirmasi dalam bentuk dialog modal.
+
+use chrono::NaiveDate;
+use egui::{Align, Context, Id, Key, Layout, Order, RichText, Sense, Ui};
+
+use super::{icons, theme, widgets};
+use crate::models::{AppData, Category, PaymentMethod, SavingsGoal, Transaction, TxKind};
+use crate::services::ledger::{self, find_category};
+use crate::utils::formatting::{date_long, month_name, money, parse_amount};
+
+pub struct TxForm {
+    /// None = transaksi baru.
+    pub id: Option<String>,
+    pub kind: TxKind,
+    pub name: String,
+    pub amount: String,
+    pub category_id: String,
+    pub date: NaiveDate,
+    pub method: PaymentMethod,
+    pub description: String,
+    pub note: String,
+}
+
+impl TxForm {
+    pub fn new(data: &AppData, kind: TxKind, today: NaiveDate) -> Self {
+        Self {
+            id: None,
+            kind,
+            name: String::new(),
+            amount: String::new(),
+            category_id: first_category(data, kind),
+            date: today,
+            method: PaymentMethod::default(),
+            description: String::new(),
+            note: String::new(),
+        }
+    }
+
+    pub fn edit(t: &Transaction) -> Self {
+        Self {
+            id: Some(t.id.clone()),
+            kind: t.kind,
+            name: t.name.clone(),
+            amount: crate::utils::formatting::group_thousands(t.amount.unsigned_abs()),
+            category_id: t.category_id.clone(),
+            date: t.date,
+            method: t.method,
+            description: t.description.clone(),
+            note: t.note.clone(),
+        }
+    }
+
+    fn build(&self) -> Result<Transaction, String> {
+        if self.name.trim().is_empty() {
+            return Err("Nama transaksi tidak boleh kosong.".into());
+        }
+        Ok(Transaction {
+            id: self.id.clone().unwrap_or_else(ledger::new_id),
+            name: self.name.clone(),
+            amount: parse_amount(&self.amount)?,
+            kind: self.kind,
+            category_id: self.category_id.clone(),
+            date: self.date,
+            method: self.method,
+            description: self.description.clone(),
+            note: self.note.clone(),
+        })
+    }
+}
+
+fn first_category(data: &AppData, kind: TxKind) -> String {
+    data.categories
+        .iter()
+        .find(|c| c.kind == kind)
+        .map(|c| c.id.clone())
+        .unwrap_or_default()
+}
+
+pub struct CategoryForm {
+    pub id: Option<String>,
+    pub kind: TxKind,
+    pub name: String,
+    pub icon: String,
+    pub color: [u8; 3],
+}
+
+pub struct BudgetForm {
+    pub month: NaiveDate,
+    pub category_id: String,
+    pub limit: String,
+    pub editing: bool,
+}
+
+pub struct GoalForm {
+    pub id: Option<String>,
+    pub name: String,
+    pub target: String,
+    pub saved: String,
+    pub icon: String,
+    pub color: [u8; 3],
+}
+
+pub struct ContributionForm {
+    pub goal_id: String,
+    pub amount: String,
+    pub withdraw: bool,
+}
+
+/// Tindakan yang perlu dikonfirmasi dulu.
+pub enum Confirmed {
+    DeleteTransaction(String),
+    DeleteCategory(String),
+    DeleteBudget { month: String, category_id: String },
+    DeleteGoal(String),
+    Restore(Box<AppData>),
+    Reset,
+}
+
+pub struct Confirm {
+    pub title: String,
+    pub message: String,
+    pub button: &'static str,
+    /// Bila diisi, pengguna harus mengetik kata ini.
+    pub type_to_confirm: Option<&'static str>,
+    pub typed: String,
+    pub action: Confirmed,
+}
+
+pub enum Dialog {
+    Transaction(TxForm),
+    Detail(String),
+    Category(CategoryForm),
+    Budget(BudgetForm),
+    Goal(GoalForm),
+    Contribution(ContributionForm),
+    Confirm(Confirm),
+}
+
+/// Perubahan data hasil formulir; dijalankan oleh aplikasi.
+pub enum Submit {
+    Transaction(Transaction),
+    Category(Category),
+    Budget { month: String, category_id: String, limit: i64 },
+    Goal(SavingsGoal),
+    Contribution { goal_id: String, delta: i64 },
+    Confirmed,
+    EditTransaction(String),
+    DeleteTransaction(String),
+}
+
+pub enum Outcome {
+    Keep,
+    Close,
+    Submit(Submit),
+}
+
+/// Latar gelap + kotak dialog di tengah.
+fn modal<R>(ctx: &Context, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let screen = ctx.screen_rect();
+    egui::Area::new(Id::new("modal_dim"))
+        .order(Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_response(screen.size(), Sense::click_and_drag());
+            ui.painter()
+                .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
+        });
+    // Posisi dihitung dari tinggi dialog pada frame sebelumnya agar terpusat
+    // tanpa membatasi tinggi yang tersedia bagi isi dialog.
+    let width = width.min(screen.width() - 60.0);
+    let height_id = Id::new("modal_height");
+    let last_height: f32 = ctx.data(|d| d.get_temp(height_id)).unwrap_or(0.0);
+    let pos = egui::pos2(
+        screen.center().x - (width + 40.0) / 2.0,
+        ((screen.height() - last_height) / 2.0).max(20.0),
+    );
+    let shown = egui::Area::new(Id::new("modal_box"))
+        .order(Order::Middle)
+        .fixed_pos(pos)
+        .constrain(false)
+        .show(ctx, |ui| {
+            egui::Frame::window(ui.style())
+                .inner_margin(20.0)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    // Tinggi pasti = tinggi isi pada frame lalu (dibatasi tinggi layar).
+                    let limit = (screen.height() - 100.0).max(200.0);
+                    let content_id = Id::new("modal_content_height");
+                    let wanted: f32 = ctx
+                        .data(|d| d.get_temp(content_id))
+                        .unwrap_or(limit)
+                        .clamp(60.0, limit);
+                    let out = egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(wanted)
+                        .max_height(wanted)
+                        .show(ui, add);
+                    let measured = out.content_size.y.min(limit);
+                    if (measured - wanted).abs() > 1.0 {
+                        ctx.data_mut(|d| d.insert_temp(content_id, measured));
+                        ctx.request_repaint();
+                    }
+                    out.inner
+                })
+                .inner
+        });
+    let height = shown.response.rect.height();
+    if (height - last_height).abs() > 1.0 {
+        ctx.data_mut(|d| d.insert_temp(height_id, height));
+        ctx.request_repaint();
+    }
+    ctx.move_to_top(shown.response.layer_id);
+    Some(shown.inner)
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(egui::FontId::new(19.0, theme::bold())));
+    ui.add_space(6.0);
+}
+
+fn field(ui: &mut Ui, label: &str) {
+    widgets::muted(ui, label);
+}
+
+fn text_input(ui: &mut Ui, value: &mut String, hint: &str, limit: usize) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .char_limit(limit)
+            .margin(egui::vec2(10.0, 7.0))
+            .desired_width(f32::INFINITY),
+    )
+}
+
+fn amount_input(ui: &mut Ui, value: &mut String, data: &AppData) {
+    text_input(ui, value, "contoh: 150.000", 30);
+    // Pratinjau langsung agar jumlah nol tidak salah ketik.
+    if !value.trim().is_empty() {
+        match parse_amount(value) {
+            Ok(v) => widgets::muted(ui, money(v, &data.settings)),
+            Err(e) => ui.colored_label(theme::palette(ui).expense, e),
+        };
+    }
+}
+
+/// Tombol Batal/Simpan. Mengembalikan (simpan, batal).
+fn buttons(ui: &mut Ui, error: &Option<String>, confirm: &str) -> (bool, bool) {
+    let mut save = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+    let mut cancel = false;
+    if let Some(e) = error {
+        ui.add(egui::Label::new(RichText::new(e).color(theme::palette(ui).expense)).wrap());
+    }
+    ui.add_space(8.0);
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        save |= widgets::primary_button(ui, confirm).clicked();
+        cancel = ui.button("Batal").clicked();
+    });
+    (save, cancel)
+}
+
+fn finish(
+    save: bool,
+    cancel: bool,
+    error: &mut Option<String>,
+    build: impl FnOnce() -> Result<Submit, String>,
+) -> Outcome {
+    if cancel {
+        return Outcome::Close;
+    }
+    if save {
+        match build() {
+            Ok(s) => return Outcome::Submit(s),
+            Err(e) => *error = Some(e),
+        }
+    }
+    Outcome::Keep
+}
+
+pub fn show(
+    ctx: &Context,
+    dialog: &mut Dialog,
+    data: &AppData,
+    error: &mut Option<String>,
+) -> Outcome {
+    // Esc menutup popup (kalender/pilihan) lebih dulu, baru dialognya.
+    let popup_open = ctx.memory(|m| m.any_popup_open());
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open;
+    let outcome = modal(ctx, 430.0, |ui| match dialog {
+        Dialog::Transaction(f) => transaction_form(ui, f, data, error),
+        Dialog::Detail(id) => detail(ui, id, data),
+        Dialog::Category(f) => category_form(ui, f, error),
+        Dialog::Budget(f) => budget_form(ui, f, data, error),
+        Dialog::Goal(f) => goal_form(ui, f, data, error),
+        Dialog::Contribution(f) => contribution_form(ui, f, data, error),
+        Dialog::Confirm(c) => confirm(ui, c, error),
+    })
+    .unwrap_or(Outcome::Keep);
+    if escape {
+        Outcome::Close
+    } else {
+        outcome
+    }
+}
+
+fn transaction_form(
+    ui: &mut Ui,
+    f: &mut TxForm,
+    data: &AppData,
+    error: &mut Option<String>,
+) -> Outcome {
+    title(ui, if f.id.is_some() { "Edit transaksi" } else { "Transaksi baru" });
+    ui.horizontal(|ui| {
+        for kind in [TxKind::Expense, TxKind::Income] {
+            if ui.selectable_label(f.kind == kind, kind.label()).clicked() && f.kind != kind {
+                f.kind = kind;
+                f.category_id = first_category(data, kind);
+            }
+        }
+    });
+    field(ui, "Nama transaksi *");
+    text_input(ui, &mut f.name, "contoh: Makan siang", ledger::MAX_NAME);
+    field(ui, "Nominal (Rp) *");
+    amount_input(ui, &mut f.amount, data);
+
+    ui.columns(2, |cols| {
+        field(&mut cols[0], "Kategori");
+        let selected = find_category(data, &f.category_id)
+            .map_or_else(String::new, |c| format!("{}  {}", icons::glyph(&c.icon), c.name));
+        egui::ComboBox::from_id_salt("form_category")
+            .selected_text(selected)
+            .width(cols[0].available_width() - 8.0)
+            .truncate()
+            .show_ui(&mut cols[0], |ui| {
+                for c in data.categories.iter().filter(|c| c.kind == f.kind) {
+                    let text = format!("{}  {}", icons::glyph(&c.icon), c.name);
+                    ui.selectable_value(&mut f.category_id, c.id.clone(), text);
+                }
+            });
+        field(&mut cols[1], "Metode pembayaran");
+        egui::ComboBox::from_id_salt("form_method")
+            .selected_text(f.method.label())
+            .width(cols[1].available_width() - 8.0)
+            .show_ui(&mut cols[1], |ui| {
+                for m in PaymentMethod::ALL {
+                    ui.selectable_value(&mut f.method, m, m.label());
+                }
+            });
+    });
+
+    field(ui, "Tanggal");
+    widgets::date_picker(ui, "form_date", &mut f.date);
+    field(ui, "Deskripsi");
+    text_input(ui, &mut f.description, "Keterangan singkat", ledger::MAX_TEXT);
+    field(ui, "Catatan (opsional)");
+    ui.add(
+        egui::TextEdit::multiline(&mut f.note)
+            .desired_rows(2)
+            .char_limit(ledger::MAX_TEXT)
+            .desired_width(f32::INFINITY),
+    );
+    let (save, cancel) = buttons(ui, error, "Simpan");
+    finish(save, cancel, error, || f.build().map(Submit::Transaction))
+}
+
+fn detail(ui: &mut Ui, id: &str, data: &AppData) -> Outcome {
+    let Some(t) = data.transactions.iter().find(|t| t.id == id) else {
+        return Outcome::Close;
+    };
+    title(ui, "Detail transaksi");
+    let category = find_category(data, &t.category_id).map_or("?", |c| c.name.as_str());
+    let p = theme::palette(ui);
+    let color = if t.kind == TxKind::Income { p.income } else { p.expense };
+    widgets::big_number(ui, &money(t.amount, &data.settings), color);
+    let date = date_long(t.date);
+    for (label, value) in [
+        ("Nama", t.name.as_str()),
+        ("Jenis", t.kind.label()),
+        ("Kategori", category),
+        ("Tanggal", date.as_str()),
+        ("Metode", t.method.label()),
+        ("Deskripsi", t.description.as_str()),
+        ("Catatan", t.note.as_str()),
+        ("ID", t.id.as_str()),
+    ] {
+        field(ui, label);
+        let shown = if value.is_empty() { "-" } else { value };
+        ui.add(egui::Label::new(shown).wrap().selectable(true));
+    }
+    ui.add_space(8.0);
+    let mut outcome = Outcome::Keep;
+    ui.horizontal(|ui| {
+        if widgets::primary_button(ui, "Edit").clicked() {
+            outcome = Outcome::Submit(Submit::EditTransaction(t.id.clone()));
+        }
+        if widgets::danger_button(ui, "Hapus").clicked() {
+            outcome = Outcome::Submit(Submit::DeleteTransaction(t.id.clone()));
+        }
+        if ui.button("Tutup").clicked() {
+            outcome = Outcome::Close;
+        }
+    });
+    outcome
+}
+
+fn category_form(ui: &mut Ui, f: &mut CategoryForm, error: &mut Option<String>) -> Outcome {
+    let what = if f.id.is_some() { "Edit kategori" } else { "Kategori baru" };
+    title(ui, &format!("{what} ({})", f.kind.label().to_lowercase()));
+    ui.horizontal(|ui| {
+        widgets::badge(ui, 36.0, &f.icon, f.color);
+        text_input(ui, &mut f.name, "Nama kategori", ledger::MAX_NAME);
+    });
+    field(ui, "Ikon");
+    widgets::icon_picker(ui, &mut f.icon);
+    field(ui, "Warna");
+    widgets::color_picker(ui, &mut f.color);
+    let (save, cancel) = buttons(ui, error, "Simpan");
+    finish(save, cancel, error, || {
+        Ok(Submit::Category(Category {
+            id: f.id.clone().unwrap_or_else(ledger::new_id),
+            name: f.name.clone(),
+            kind: f.kind,
+            icon: f.icon.clone(),
+            color: f.color,
+        }))
+    })
+}
+
+fn budget_form(
+    ui: &mut Ui,
+    f: &mut BudgetForm,
+    data: &AppData,
+    error: &mut Option<String>,
+) -> Outcome {
+    use chrono::Datelike;
+    title(
+        ui,
+        &format!("Anggaran {} {}", month_name(f.month.month()), f.month.year()),
+    );
+    field(ui, "Kategori pengeluaran");
+    let selected = find_category(data, &f.category_id)
+        .map_or_else(String::new, |c| format!("{}  {}", icons::glyph(&c.icon), c.name));
+    ui.add_enabled_ui(!f.editing, |ui| {
+        egui::ComboBox::from_id_salt("budget_category")
+            .selected_text(selected)
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for c in data.categories.iter().filter(|c| c.kind == TxKind::Expense) {
+                    let text = format!("{}  {}", icons::glyph(&c.icon), c.name);
+                    ui.selectable_value(&mut f.category_id, c.id.clone(), text);
+                }
+            });
+    });
+    let month = ledger::month_key(f.month);
+    if !f.editing
+        && data
+            .budgets
+            .iter()
+            .any(|b| b.month == month && b.category_id == f.category_id)
+    {
+        widgets::muted(ui, "Kategori ini sudah punya anggaran; menyimpan akan menggantinya.");
+    }
+    field(ui, "Batas pengeluaran (Rp)");
+    amount_input(ui, &mut f.limit, data);
+    let (save, cancel) = buttons(ui, error, "Simpan");
+    finish(save, cancel, error, || {
+        Ok(Submit::Budget {
+            month,
+            category_id: f.category_id.clone(),
+            limit: parse_amount(&f.limit)?,
+        })
+    })
+}
+
+fn goal_form(ui: &mut Ui, f: &mut GoalForm, data: &AppData, error: &mut Option<String>) -> Outcome {
+    title(ui, if f.id.is_some() { "Edit target" } else { "Target tabungan baru" });
+    field(ui, "Nama target *");
+    text_input(ui, &mut f.name, "contoh: Membeli laptop", ledger::MAX_NAME);
+    field(ui, "Nominal target (Rp) *");
+    ui.push_id("target", |ui| amount_input(ui, &mut f.target, data));
+    field(ui, "Sudah terkumpul (Rp)");
+    ui.push_id("saved", |ui| amount_input(ui, &mut f.saved, data));
+    field(ui, "Ikon");
+    widgets::icon_picker(ui, &mut f.icon);
+    field(ui, "Warna");
+    widgets::color_picker(ui, &mut f.color);
+    let (save, cancel) = buttons(ui, error, "Simpan");
+    finish(save, cancel, error, || {
+        if f.name.trim().is_empty() {
+            return Err("Nama target tidak boleh kosong.".into());
+        }
+        let saved = if f.saved.trim().is_empty() { 0 } else { parse_amount(&f.saved)? };
+        Ok(Submit::Goal(SavingsGoal {
+            id: f.id.clone().unwrap_or_else(ledger::new_id),
+            name: f.name.clone(),
+            target: parse_amount(&f.target)?,
+            saved,
+            icon: f.icon.clone(),
+            color: f.color,
+        }))
+    })
+}
+
+fn contribution_form(
+    ui: &mut Ui,
+    f: &mut ContributionForm,
+    data: &AppData,
+    error: &mut Option<String>,
+) -> Outcome {
+    let Some(goal) = data.goals.iter().find(|g| g.id == f.goal_id) else {
+        return Outcome::Close;
+    };
+    title(ui, &goal.name);
+    widgets::muted(ui, format!("Terkumpul saat ini: {}", money(goal.saved, &data.settings)));
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut f.withdraw, false, "Tambah dana");
+        ui.selectable_value(&mut f.withdraw, true, "Tarik dana");
+    });
+    field(ui, "Nominal (Rp)");
+    amount_input(ui, &mut f.amount, data);
+    let (save, cancel) = buttons(ui, error, "Simpan");
+    finish(save, cancel, error, || {
+        let amount = parse_amount(&f.amount)?;
+        Ok(Submit::Contribution {
+            goal_id: f.goal_id.clone(),
+            delta: if f.withdraw { -amount } else { amount },
+        })
+    })
+}
+
+fn confirm(ui: &mut Ui, c: &mut Confirm, error: &Option<String>) -> Outcome {
+    title(ui, &c.title);
+    ui.add(egui::Label::new(&c.message).wrap());
+    let mut allowed = true;
+    if let Some(word) = c.type_to_confirm {
+        field(ui, &format!("Ketik {word} untuk melanjutkan:"));
+        text_input(ui, &mut c.typed, word, 20);
+        allowed = c.typed.trim() == word;
+    }
+    if let Some(e) = error {
+        ui.colored_label(theme::palette(ui).expense, e);
+    }
+    ui.add_space(8.0);
+    let mut outcome = Outcome::Keep;
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        ui.add_enabled_ui(allowed, |ui| {
+            if widgets::danger_button(ui, c.button).clicked() {
+                outcome = Outcome::Submit(Submit::Confirmed);
+            }
+        });
+        if ui.button("Batal").clicked() {
+            outcome = Outcome::Close;
+        }
+    });
+    outcome
+}
