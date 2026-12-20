@@ -1,11 +1,13 @@
 //! DuitKu: pengelola keuangan pribadi offline.
 //!
+//! - `i18n`     : bahasa dan seluruh teks UI
 //! - `models`   : bentuk data yang disimpan
 //! - `services` : logika bisnis (validasi, perhitungan) tanpa UI
 //! - `storage`  : baca/tulis JSON, backup, ekspor CSV
 //! - `ui`       : tampilan egui
 
 pub mod app;
+pub mod i18n;
 pub mod models;
 pub mod services;
 pub mod storage;
@@ -35,5 +37,9 @@ pub fn app_icon() -> egui::IconData {
             rgba.extend_from_slice(&pixel);
         }
     }
-    egui::IconData { rgba, width: N, height: N }
+    egui::IconData {
+        rgba,
+        width: N,
+        height: N,
+    }
 }

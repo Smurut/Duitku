@@ -5,6 +5,7 @@ use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{icons, theme, widgets, Action, PageContext};
+use crate::i18n::{t, tf, Key};
 use crate::models::{Transaction, TxKind};
 use crate::services::ledger::find_category;
 use crate::services::reports::{self, Filter, SortOrder};
@@ -20,11 +21,14 @@ pub struct TransactionsState {
 }
 
 pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut TransactionsState) {
-    widgets::page_header(ui, "Transaksi", "Catat, cari, dan kelola arus uangmu", |ui| {
-        if widgets::primary_button(ui, &format!("{}  Pengeluaran", ph::PLUS)).clicked() {
+    widgets::page_header(ui, t(Key::NavTransactions), t(Key::TxSubtitle), |ui| {
+        if widgets::primary_button(ui, &format!("{}  {}", ph::PLUS, t(Key::Expense))).clicked() {
             cx.emit(Action::NewTransaction(TxKind::Expense));
         }
-        if ui.button(format!("{}  Pemasukan", ph::PLUS)).clicked() {
+        if ui
+            .button(format!("{}  {}", ph::PLUS, t(Key::Income)))
+            .clicked()
+        {
             cx.emit(Action::NewTransaction(TxKind::Income));
         }
     });
@@ -46,39 +50,42 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut TransactionsState) {
         }
         widgets::muted(
             ui,
-            format!(
-                "{} transaksi  ·  Masuk {}  ·  Keluar {}",
-                list.len(),
-                cx.money(income),
-                cx.money(expense)
+            tf(
+                Key::TxSummary,
+                &[
+                    ("count", &list.len()),
+                    ("income", &cx.money(income)),
+                    ("expense", &cx.money(expense)),
+                ],
             ),
         );
         if range_error {
-            ui.colored_label(theme::palette(ui).expense, "Tanggal awal melewati tanggal akhir.");
+            ui.colored_label(theme::palette(ui).expense, t(Key::TxRangeError));
         }
-        if !list.is_empty() && ui.small_button(format!("{}  Ekspor CSV", ph::DOWNLOAD_SIMPLE)).clicked()
+        if !list.is_empty()
+            && ui
+                .small_button(format!("{}  {}", ph::DOWNLOAD_SIMPLE, t(Key::ExportCsv)))
+                .clicked()
         {
             cx.emit(Action::ExportCsv {
                 ids: list.iter().map(|t| t.id.clone()).collect(),
-                file_name: format!("duitku-transaksi-{}.csv", cx.today.format("%Y%m%d")),
+                file_name: tf(
+                    Key::FileTransactions,
+                    &[("date", &cx.today.format("%Y%m%d"))],
+                ),
             });
         }
     });
 
     widgets::card(ui, |ui| {
         if cx.data.transactions.is_empty() {
-            widgets::empty_state(
-                ui,
-                ph::RECEIPT,
-                "Belum ada transaksi",
-                "Tambahkan pemasukan atau pengeluaran pertamamu lewat tombol di atas.",
-            );
+            widgets::empty_state(ui, ph::RECEIPT, t(Key::TxEmptyTitle), t(Key::TxEmptyText));
         } else if list.is_empty() {
             widgets::empty_state(
                 ui,
                 ph::MAGNIFYING_GLASS,
-                "Tidak ada yang cocok",
-                "Coba ubah kata kunci atau filter.",
+                t(Key::TxNoMatchTitle),
+                t(Key::TxNoMatchText),
             );
         } else {
             let height = row_height(cx);
@@ -100,16 +107,23 @@ fn filters(ui: &mut Ui, cx: &PageContext, state: &mut TransactionsState) {
     ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut state.filter.search)
-                .hint_text(format!("{}  Cari nama transaksi", ph::MAGNIFYING_GLASS))
+                .hint_text(format!(
+                    "{}  {}",
+                    ph::MAGNIFYING_GLASS,
+                    t(Key::TxSearchHint)
+                ))
                 .margin(vec2(10.0, 6.0))
                 .desired_width(220.0),
         );
-        let kind_label = state.filter.kind.map_or("Semua jenis", TxKind::label);
+        let kind_label = state
+            .filter
+            .kind
+            .map_or(t(Key::FilterAllKinds), TxKind::label);
         egui::ComboBox::from_id_salt("filter_kind")
             .selected_text(kind_label)
             .width(130.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.filter.kind, None, "Semua jenis");
+                ui.selectable_value(&mut state.filter.kind, None, t(Key::FilterAllKinds));
                 for k in [TxKind::Income, TxKind::Expense] {
                     ui.selectable_value(&mut state.filter.kind, Some(k), k.label());
                 }
@@ -127,11 +141,18 @@ fn filters(ui: &mut Ui, cx: &PageContext, state: &mut TransactionsState) {
             .category_id
             .as_ref()
             .and_then(|id| find_category(cx.data, id))
-            .map_or("Semua kategori", |c| c.name.as_str());
+            .map_or_else(
+                || t(Key::FilterAllCategories).to_owned(),
+                |c| c.display_name().into_owned(),
+            );
         egui::ComboBox::from_id_salt("filter_category")
             .selected_text(category_label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.filter.category_id, None, "Semua kategori");
+                ui.selectable_value(
+                    &mut state.filter.category_id,
+                    None,
+                    t(Key::FilterAllCategories),
+                );
                 for c in &cx.data.categories {
                     if state.filter.kind.is_none_or(|k| k == c.kind) {
                         let suffix = if state.filter.kind.is_none() {
@@ -142,7 +163,7 @@ fn filters(ui: &mut Ui, cx: &PageContext, state: &mut TransactionsState) {
                         ui.selectable_value(
                             &mut state.filter.category_id,
                             Some(c.id.clone()),
-                            format!("{}  {}{suffix}", icons::glyph(&c.icon), c.name),
+                            format!("{}  {}{suffix}", icons::glyph(&c.icon), c.display_name()),
                         );
                     }
                 }
@@ -157,12 +178,14 @@ fn filters(ui: &mut Ui, cx: &PageContext, state: &mut TransactionsState) {
             });
     });
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut state.use_from, "Dari");
+        ui.checkbox(&mut state.use_from, t(Key::FilterFrom));
         if state.use_from {
-            let from = state.from.get_or_insert_with(|| reports::month_range(today).start);
+            let from = state
+                .from
+                .get_or_insert_with(|| reports::month_range(today).start);
             widgets::date_picker(ui, "filter_from", from);
         }
-        ui.checkbox(&mut state.use_to, "Sampai");
+        ui.checkbox(&mut state.use_to, t(Key::FilterTo));
         if state.use_to {
             widgets::date_picker(ui, "filter_to", state.to.get_or_insert(today));
         }
@@ -171,7 +194,11 @@ fn filters(ui: &mut Ui, cx: &PageContext, state: &mut TransactionsState) {
             || state.filter.category_id.is_some()
             || state.use_from
             || state.use_to;
-        if active && ui.button(format!("{}  Hapus filter", ph::X)).clicked() {
+        if active
+            && ui
+                .button(format!("{}  {}", ph::X, t(Key::FilterClear)))
+                .clicked()
+        {
             let sort = state.filter.sort;
             *state = TransactionsState::default();
             state.filter.sort = sort;
@@ -188,7 +215,7 @@ pub fn row_height(cx: &PageContext) -> f32 {
 }
 
 /// Satu baris transaksi. Klik untuk detail; tombol edit/hapus bila `editable`.
-pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
+pub fn row(ui: &mut Ui, cx: &mut PageContext, tx: &Transaction, editable: bool) {
     let p = theme::palette(ui);
     let height = row_height(cx);
     let (rect, response) =
@@ -199,13 +226,24 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
     if response.hovered() {
         ui.painter().rect_filled(rect, 8.0, p.raised);
     }
-    let category = find_category(cx.data, &t.category_id);
-    let (icon, color, category_name) = category.map_or((ph::TAG, [140, 150, 170], "?"), |c| {
-        (icons::glyph(&c.icon), c.color, c.name.as_str())
-    });
+    let category = find_category(cx.data, &tx.category_id);
+    let (icon, color, category_name) =
+        category.map_or((ph::TAG, [140, 150, 170], "?".to_owned()), |c| {
+            (
+                icons::glyph(&c.icon),
+                c.color,
+                c.display_name().into_owned(),
+            )
+        });
     let mid = rect.center().y;
     let radius = (height * 0.34).min(17.0);
-    widgets::paint_badge(ui, pos2(rect.left() + 8.0 + radius, mid), radius, icon, color);
+    widgets::paint_badge(
+        ui,
+        pos2(rect.left() + 8.0 + radius, mid),
+        radius,
+        icon,
+        color,
+    );
 
     let buttons = if editable { 64.0 } else { 0.0 };
     let amount_width = 140.0_f32.min(rect.width() * 0.34);
@@ -215,12 +253,19 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
     // Kolom metode pembayaran hanya muncul bila cukup lebar.
     let wide = available > 420.0;
     let name_width = if wide { available - 150.0 } else { available };
-    let date = date_short(t.date);
+    let date = date_short(tx.date);
     let body = FontId::proportional(14.5);
     let small = FontId::proportional(12.0);
     let sub = format!("{category_name} · {date}");
     if cx.data.settings.compact_rows {
-        widgets::paint_text(ui, pos2(text_left, mid), name_width * 0.55, &t.name, body, p.text);
+        widgets::paint_text(
+            ui,
+            pos2(text_left, mid),
+            name_width * 0.55,
+            &tx.name,
+            body,
+            p.text,
+        );
         widgets::paint_text(
             ui,
             pos2(text_left + name_width * 0.58, mid),
@@ -230,31 +275,49 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
             p.muted,
         );
     } else {
-        widgets::paint_text(ui, pos2(text_left, mid - 9.0), name_width, &t.name, body, p.text);
-        widgets::paint_text(ui, pos2(text_left, mid + 11.0), name_width, &sub, small.clone(), p.muted);
+        widgets::paint_text(
+            ui,
+            pos2(text_left, mid - 9.0),
+            name_width,
+            &tx.name,
+            body,
+            p.text,
+        );
+        widgets::paint_text(
+            ui,
+            pos2(text_left, mid + 11.0),
+            name_width,
+            &sub,
+            small.clone(),
+            p.muted,
+        );
     }
     if wide {
         widgets::paint_text(
             ui,
             pos2(text_left + name_width + 12.0, mid),
             130.0,
-            t.method.label(),
+            tx.method.label(),
             small,
             p.muted,
         );
     }
 
-    let (sign, amount_color) = match t.kind {
+    let (sign, amount_color) = match tx.kind {
         TxKind::Income => ("+", p.income),
         TxKind::Expense => ("-", p.expense),
     };
-    let amount = format!("{sign}{}", cx.money(t.amount));
+    let amount = format!("{sign}{}", cx.money(tx.amount));
     let mut size = 14.5;
     while size > 9.0
         && ui.fonts(|f| {
-            f.layout_no_wrap(amount.clone(), FontId::new(size, theme::bold()), amount_color)
-                .size()
-                .x
+            f.layout_no_wrap(
+                amount.clone(),
+                FontId::new(size, theme::bold()),
+                amount_color,
+            )
+            .size()
+            .x
         }) > amount_width
     {
         size -= 0.5;
@@ -269,19 +332,22 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
 
     let mut handled = false;
     if editable {
-        let area = Rect::from_min_size(pos2(rect.right() - buttons, mid - 14.0), vec2(buttons, 28.0));
+        let area = Rect::from_min_size(
+            pos2(rect.right() - buttons, mid - 14.0),
+            vec2(buttons, 28.0),
+        );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(area)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         child.spacing_mut().item_spacing.x = 4.0;
-        if widgets::icon_button(&mut child, ph::PENCIL_SIMPLE, "Edit").clicked() {
-            cx.emit(Action::EditTransaction(t.id.clone()));
+        if widgets::icon_button(&mut child, ph::PENCIL_SIMPLE, t(Key::Edit)).clicked() {
+            cx.emit(Action::EditTransaction(tx.id.clone()));
             handled = true;
         }
-        if widgets::icon_button(&mut child, ph::TRASH, "Hapus").clicked() {
-            cx.emit(Action::DeleteTransaction(t.id.clone()));
+        if widgets::icon_button(&mut child, ph::TRASH, t(Key::Delete)).clicked() {
+            cx.emit(Action::DeleteTransaction(tx.id.clone()));
             handled = true;
         }
     }
@@ -290,6 +356,6 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, t: &Transaction, editable: bool) {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
     {
-        cx.emit(Action::ViewTransaction(t.id.clone()));
+        cx.emit(Action::ViewTransaction(tx.id.clone()));
     }
 }

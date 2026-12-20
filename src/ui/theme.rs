@@ -67,8 +67,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
 
-    let windows_fonts = std::env::var_os("WINDIR")
-        .map(|w| std::path::PathBuf::from(w).join("Fonts"));
+    let windows_fonts =
+        std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts"));
     let mut load = |name: &str, file: &str| -> bool {
         let Some(bytes) = windows_fonts
             .as_ref()
@@ -76,7 +76,9 @@ pub fn install_fonts(ctx: &egui::Context) {
         else {
             return false;
         };
-        fonts.font_data.insert(name.to_owned(), FontData::from_owned(bytes));
+        fonts
+            .font_data
+            .insert(name.to_owned(), FontData::from_owned(bytes));
         true
     };
     let regular = load("segoe", "segoeui.ttf");
@@ -103,13 +105,21 @@ pub fn apply(ctx: &egui::Context, settings: &Settings) {
     ctx.set_zoom_factor(settings.ui_scale.clamp(0.8, 1.5));
 
     let mut style = (*ctx.style()).clone();
-    let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     v.panel_fill = p.background;
     v.window_fill = p.card;
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.window_rounding = Rounding::same(14.0);
     v.menu_rounding = Rounding::same(10.0);
-    v.extreme_bg_color = if p.dark { p.background } else { Color32::from_rgb(248, 249, 252) };
+    v.extreme_bg_color = if p.dark {
+        p.background
+    } else {
+        Color32::from_rgb(248, 249, 252)
+    };
     v.faint_bg_color = p.raised;
     v.hyperlink_color = p.accent;
     v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.55 } else { 0.28 });
@@ -139,10 +149,19 @@ pub fn apply(ctx: &egui::Context, settings: &Settings) {
     style.animation_time = if settings.animations { 0.12 } else { 0.0 };
     style.interaction.selectable_labels = false;
     style.text_styles = [
-        (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+        (
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(14.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(13.0, FontFamily::Monospace),
+        ),
         (TextStyle::Heading, FontId::new(24.0, bold())),
     ]
     .into();

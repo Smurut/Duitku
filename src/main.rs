@@ -1,5 +1,8 @@
 // Sembunyikan jendela konsol pada build release di Windows.
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

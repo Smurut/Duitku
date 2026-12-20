@@ -5,6 +5,7 @@ use egui::{Align, Layout, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{charts, dashboard, theme, transactions, widgets, Action, PageContext};
+use crate::i18n::{t, tf, Key};
 use crate::services::reports::{self, Filter, Period};
 
 pub struct ReportsState {
@@ -15,21 +16,35 @@ pub struct ReportsState {
 pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
     let range = state.period.range(state.anchor);
     let data = cx.data;
-    let filter = Filter { from: Some(range.start), to: Some(range.end), ..Default::default() };
+    let filter = Filter {
+        from: Some(range.start),
+        to: Some(range.end),
+        ..Default::default()
+    };
     let list = reports::query(&data.transactions, &filter);
 
-    widgets::page_header(ui, "Laporan", "Dihitung langsung dari transaksimu", |ui| {
-        if widgets::primary_button(ui, &format!("{}  Backup JSON", ph::FLOPPY_DISK)).clicked() {
+    widgets::page_header(ui, t(Key::NavReports), t(Key::RepSubtitle), |ui| {
+        if widgets::primary_button(
+            ui,
+            &format!("{}  {}", ph::FLOPPY_DISK, t(Key::RepBackupJson)),
+        )
+        .clicked()
+        {
             cx.emit(Action::Backup);
         }
         ui.add_enabled_ui(!list.is_empty(), |ui| {
-            if ui.button(format!("{}  CSV periode ini", ph::DOWNLOAD_SIMPLE)).clicked() {
+            if ui
+                .button(format!("{}  {}", ph::DOWNLOAD_SIMPLE, t(Key::RepCsvPeriod)))
+                .clicked()
+            {
                 cx.emit(Action::ExportCsv {
                     ids: list.iter().map(|t| t.id.clone()).collect(),
-                    file_name: format!(
-                        "duitku-laporan-{}_{}.csv",
-                        range.start.format("%Y%m%d"),
-                        range.end.format("%Y%m%d")
+                    file_name: tf(
+                        Key::FileReport,
+                        &[
+                            ("from", &range.start.format("%Y%m%d")),
+                            ("to", &range.end.format("%Y%m%d")),
+                        ],
                     ),
                 });
             }
@@ -42,7 +57,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
         }
         ui.separator();
         widgets::date_picker(ui, "report_anchor", &mut state.anchor);
-        if ui.button("Hari ini").clicked() {
+        if ui.button(t(Key::Today)).clicked() {
             state.anchor = cx.today;
         }
     });
@@ -56,29 +71,66 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
     let slices = dashboard::expense_slices(cx, range);
     let (top_name, top_hint) = match slices.first() {
         Some(s) => (s.label.clone(), cx.money(s.value)),
-        None => ("-".to_owned(), "Tidak ada pengeluaran".to_owned()),
+        None => ("-".to_owned(), t(Key::RepNoExpense).to_owned()),
     };
     let cards = [
-        (ph::ARROW_DOWN_LEFT, "Total pemasukan", cx.money(totals.income), p.income, format!("{} transaksi", totals.count)),
-        (ph::ARROW_UP_RIGHT, "Total pengeluaran", cx.money(totals.expense), p.expense, state.period.label().to_owned()),
+        (
+            ph::ARROW_DOWN_LEFT,
+            t(Key::RepTotalIncome),
+            cx.money(totals.income),
+            p.income,
+            tf(Key::CountTransactions, &[("count", &totals.count)]),
+        ),
+        (
+            ph::ARROW_UP_RIGHT,
+            t(Key::RepTotalExpense),
+            cx.money(totals.expense),
+            p.expense,
+            state.period.label().to_owned(),
+        ),
         (
             ph::SCALES,
-            "Selisih",
+            t(Key::RepNet),
             cx.money(totals.net()),
-            if totals.net() < 0 { p.expense } else { p.income },
-            if totals.net() < 0 { "Defisit".to_owned() } else { "Surplus".to_owned() },
+            if totals.net() < 0 {
+                p.expense
+            } else {
+                p.income
+            },
+            (if totals.net() < 0 {
+                t(Key::Deficit)
+            } else {
+                t(Key::Surplus)
+            })
+            .to_owned(),
         ),
-        (ph::TAG, "Pengeluaran terbesar", top_name, p.warning, top_hint),
+        (
+            ph::TAG,
+            t(Key::RepTopExpense),
+            top_name,
+            p.warning,
+            top_hint,
+        ),
     ];
     let columns = if ui.available_width() >= 900.0 { 4 } else { 2 };
-    widgets::grid(ui, &cards, 180.0, columns, |ui, (icon, title, value, color, hint)| {
-        widgets::stat_card(ui, icon, title, value, *color, hint);
-    });
+    widgets::grid(
+        ui,
+        &cards,
+        180.0,
+        columns,
+        |ui, (icon, title, value, color, hint)| {
+            widgets::stat_card(ui, icon, title, value, *color, hint);
+        },
+    );
 
     widgets::card(ui, |ui| {
         widgets::card_title(
             ui,
-            if state.period == Period::Daily { "Tren 14 hari terakhir" } else { "Tren keuangan" },
+            if state.period == Period::Daily {
+                t(Key::RepTrend14)
+            } else {
+                t(Key::RepTrend)
+            },
         );
         let points = reports::trend(&data.transactions, state.period, state.anchor);
         // ID berbeda per periode agar batas sumbu tidak terbawa.
@@ -88,26 +140,26 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
 
     if !slices.is_empty() {
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Rincian pengeluaran per kategori");
+            widgets::card_title(ui, t(Key::RepBreakdown));
             charts::donut(ui, &slices, &data.settings);
         });
     }
 
     widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
-            widgets::card_title(ui, "Transaksi pada periode ini");
+            widgets::card_title(ui, t(Key::RepPeriodTx));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::muted(ui, format!("{}", list.len()));
             });
         });
         if list.is_empty() {
-            widgets::empty_state(ui, ph::TRAY, "Kosong", "Tidak ada transaksi pada periode ini.");
+            widgets::empty_state(ui, ph::TRAY, t(Key::RepEmptyTitle), t(Key::RepEmptyText));
         } else {
             for t in list.iter().take(100) {
                 transactions::row(ui, cx, t, false);
             }
             if list.len() > 100 {
-                widgets::muted(ui, "Menampilkan 100 pertama. Ekspor CSV untuk melihat semuanya.");
+                widgets::muted(ui, t(Key::RepShowing100));
             }
         }
     });

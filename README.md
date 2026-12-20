@@ -17,7 +17,9 @@ Aplikasi desktop pengelola keuangan pribadi untuk Windows 10/11 (x64), ditulis d
 - **Laporan**: harian, mingguan (Senin-Minggu), bulanan, tahunan; total, selisih, kategori terbesar, grafik tren.
 - **Ekspor/backup**: CSV transaksi (Excel-friendly, titik koma + BOM UTF-8), JSON backup seluruh data,
   restore dengan konfirmasi.
-- **Pengaturan**: tema gelap/terang, format Rupiah, skala UI, animasi, baris ringkas, ambang peringatan,
+- **Bahasa**: Bahasa Indonesia (default) dan English; ganti di Pengaturan, berlaku langsung tanpa restart,
+  tersimpan di `settings.language` (`"id"` / `"en"`). Format Rupiah tidak berubah.
+- **Pengaturan**: tema gelap/terang, bahasa, format Rupiah, skala UI, animasi, baris ringkas, ambang peringatan,
   lokasi data, backup, restore, reset (harus mengetik `HAPUS`).
 
 Pintasan: `Ctrl+N` transaksi baru, `Ctrl+Enter` simpan, `Esc` tutup dialog.
@@ -54,7 +56,9 @@ cargo test
 ```
 
 Mencakup perhitungan saldo/anggaran/laporan, validasi, filter dan urutan, simpan-muat JSON, file rusak,
-backup/restore, ekspor CSV, dan format Rupiah.
+backup/restore, ekspor CSV, format Rupiah, sistem terjemahan (kunci lengkap di kedua bahasa, placeholder
+sama, tanpa teks ganda, fallback ke Indonesia), penyimpanan bahasa, dan render UI tanpa tampilan (kebocoran
+teks bahasa lain pada setiap halaman dan dialog).
 
 ## Lokasi data
 
@@ -89,8 +93,18 @@ src/
   storage/                     json (penyimpanan aman), export (CSV/backup)
   ui/                          dashboard, transactions, categories, budgets, savings,
                                reports, settings, dialogs, charts, widgets, theme, icons
+  i18n/                        messages.rs (satu-satunya tabel teks), mod.rs (Language, t(), tf())
   utils/formatting.rs          format & parsing Rupiah, tanggal Indonesia
 ```
 
 Logika bisnis ada di `services/` tanpa ketergantungan pada UI; halaman UI hanya membaca data dan
 mengirim `Action` ke `app.rs`.
+
+## Menambah teks atau bahasa
+
+- Teks baru: tambahkan satu baris `Nama { id: "...", en: "..." }` di `src/i18n/messages.rs`, lalu pakai
+  `t(Key::Nama)` atau `tf(Key::Nama, &[("n", &5)])` untuk placeholder `{n}` (plural: `{n:satu|banyak}`).
+  `en` kosong berarti memakai teks Indonesia (fallback). Tes memastikan kunci tidak terpakai/duplikat.
+- Bahasa baru: tambah varian di `Language` (`src/i18n/mod.rs`) dan kolom teksnya di makro `messages!`.
+- Nama kategori bawaan disimpan dalam bahasa Indonesia di file data dan diterjemahkan saat ditampilkan.
+- Tanggal memakai nama bulan/hari sesuai bahasa; pemilih tanggal adalah komponen sendiri (`ui/widgets.rs`).

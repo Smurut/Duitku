@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 
+use crate::i18n::{t, tf, Key};
 use crate::models::{AppData, Transaction, TxKind};
 use crate::services::ledger::month_key;
-use crate::utils::formatting::{date_long, date_short, month_name};
+use crate::utils::formatting::{date_long, date_short, month_abbrev, month_name};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Totals {
@@ -44,13 +45,22 @@ impl Range {
 
 pub fn totals(txs: &[Transaction], range: Range) -> Totals {
     let mut t = Totals::default();
-    txs.iter().filter(|x| range.contains(x.date)).for_each(|x| t.add(x));
+    txs.iter()
+        .filter(|x| range.contains(x.date))
+        .for_each(|x| t.add(x));
     t
 }
 
 /// Saldo sampai dengan hari ini; transaksi bertanggal mendatang belum dihitung.
 pub fn balance(txs: &[Transaction], today: NaiveDate) -> i64 {
-    totals(txs, Range { start: NaiveDate::MIN, end: today }).net()
+    totals(
+        txs,
+        Range {
+            start: NaiveDate::MIN,
+            end: today,
+        },
+    )
+    .net()
 }
 
 pub fn future_count(txs: &[Transaction], today: NaiveDate) -> usize {
@@ -69,7 +79,10 @@ pub fn month_range(date: NaiveDate) -> Range {
 /// Nominal per kategori untuk satu jenis, urut dari yang terbesar.
 pub fn by_category(txs: &[Transaction], range: Range, kind: TxKind) -> Vec<(String, i64)> {
     let mut map: HashMap<&str, i64> = HashMap::new();
-    for t in txs.iter().filter(|t| t.kind == kind && range.contains(t.date)) {
+    for t in txs
+        .iter()
+        .filter(|t| t.kind == kind && range.contains(t.date))
+    {
         let slot = map.entry(&t.category_id).or_default();
         *slot = slot.saturating_add(t.amount);
     }
@@ -155,20 +168,26 @@ impl Period {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Daily => "Harian",
-            Self::Weekly => "Mingguan",
-            Self::Monthly => "Bulanan",
-            Self::Yearly => "Tahunan",
+            Self::Daily => t(Key::PeriodDaily),
+            Self::Weekly => t(Key::PeriodWeekly),
+            Self::Monthly => t(Key::PeriodMonthly),
+            Self::Yearly => t(Key::PeriodYearly),
         }
     }
 
     /// Rentang yang memuat `anchor`. Minggu dimulai hari Senin.
     pub fn range(self, anchor: NaiveDate) -> Range {
         match self {
-            Self::Daily => Range { start: anchor, end: anchor },
+            Self::Daily => Range {
+                start: anchor,
+                end: anchor,
+            },
             Self::Weekly => {
                 let start = anchor - Days::new(anchor.weekday().num_days_from_monday() as u64);
-                Range { start, end: start + Days::new(6) }
+                Range {
+                    start,
+                    end: start + Days::new(6),
+                }
             }
             Self::Monthly => month_range(anchor),
             Self::Yearly => Range {
@@ -184,7 +203,11 @@ impl Period {
         let moved = match self {
             Self::Daily | Self::Weekly => {
                 let days = Days::new(if self == Self::Daily { 1 } else { 7 });
-                if forward { anchor.checked_add_days(days) } else { anchor.checked_sub_days(days) }
+                if forward {
+                    anchor.checked_add_days(days)
+                } else {
+                    anchor.checked_sub_days(days)
+                }
             }
             Self::Monthly | Self::Yearly => {
                 let months = Months::new(if self == Self::Monthly { 1 } else { 12 });
@@ -206,7 +229,7 @@ impl Period {
             Self::Daily => date_long(anchor),
             Self::Weekly => format!("{} - {}", date_short(r.start), date_short(r.end)),
             Self::Monthly => format!("{} {}", month_name(anchor.month()), anchor.year()),
-            Self::Yearly => format!("Tahun {}", anchor.year()),
+            Self::Yearly => tf(Key::PeriodYearTitle, &[("year", &anchor.year())]),
         }
     }
 }
@@ -221,7 +244,10 @@ pub struct TrendPoint {
 fn bucketed(txs: &[Transaction], buckets: Vec<(String, Range)>) -> Vec<TrendPoint> {
     buckets
         .into_iter()
-        .map(|(label, range)| TrendPoint { label, totals: totals(txs, range) })
+        .map(|(label, range)| TrendPoint {
+            label,
+            totals: totals(txs, range),
+        })
         .collect()
 }
 
@@ -231,7 +257,7 @@ pub fn monthly_trend(txs: &[Transaction], today: NaiveDate, count: u32) -> Vec<T
     let buckets = (0..count)
         .rev()
         .filter_map(|back| first.checked_sub_months(Months::new(back)))
-        .map(|m| (month_name(m.month())[..3].to_owned(), month_range(m)))
+        .map(|m| (month_abbrev(m.month()), month_range(m)))
         .collect();
     bucketed(txs, buckets)
 }
@@ -255,7 +281,7 @@ pub fn trend(txs: &[Transaction], period: Period, anchor: NaiveDate) -> Vec<Tren
             .collect(),
         Period::Yearly => (1..=12)
             .filter_map(|m| NaiveDate::from_ymd_opt(anchor.year(), m, 1))
-            .map(|d| (month_name(d.month())[..3].to_owned(), month_range(d)))
+            .map(|d| (month_abbrev(d.month()), month_range(d)))
             .collect(),
     };
     bucketed(txs, buckets)
@@ -277,10 +303,10 @@ impl SortOrder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Newest => "Terbaru",
-            Self::Oldest => "Terlama",
-            Self::Largest => "Nominal terbesar",
-            Self::Smallest => "Nominal terkecil",
+            Self::Newest => t(Key::SortNewest),
+            Self::Oldest => t(Key::SortOldest),
+            Self::Largest => t(Key::SortLargest),
+            Self::Smallest => t(Key::SortSmallest),
         }
     }
 }

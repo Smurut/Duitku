@@ -14,9 +14,14 @@ pub mod theme;
 pub mod transactions;
 pub mod widgets;
 
+#[cfg(test)]
+mod tests;
+
 use std::path::Path;
 
 use chrono::NaiveDate;
+
+use crate::i18n::{t, Key};
 
 use crate::models::{AppData, Settings, TxKind};
 
@@ -44,13 +49,13 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dashboard => "Dashboard",
-            Self::Transactions => "Transaksi",
-            Self::Categories => "Kategori",
-            Self::Budgets => "Anggaran",
-            Self::Savings => "Target Tabungan",
-            Self::Reports => "Laporan",
-            Self::Settings => "Pengaturan",
+            Self::Dashboard => t(Key::NavDashboard),
+            Self::Transactions => t(Key::NavTransactions),
+            Self::Categories => t(Key::NavCategories),
+            Self::Budgets => t(Key::NavBudgets),
+            Self::Savings => t(Key::NavSavings),
+            Self::Reports => t(Key::NavReports),
+            Self::Settings => t(Key::NavSettings),
         }
     }
 
@@ -80,14 +85,23 @@ pub enum Action {
     EditCategory(String),
     DeleteCategory(String),
     /// `category_id` = None berarti anggaran baru.
-    EditBudget { month: NaiveDate, category_id: Option<String> },
-    DeleteBudget { month: NaiveDate, category_id: String },
+    EditBudget {
+        month: NaiveDate,
+        category_id: Option<String>,
+    },
+    DeleteBudget {
+        month: NaiveDate,
+        category_id: String,
+    },
     CopyBudgets(NaiveDate),
     NewGoal,
     EditGoal(String),
     ContributeGoal(String),
     DeleteGoal(String),
-    ExportCsv { ids: Vec<String>, file_name: String },
+    ExportCsv {
+        ids: Vec<String>,
+        file_name: String,
+    },
     Backup,
     Restore,
     OpenDataFolder,

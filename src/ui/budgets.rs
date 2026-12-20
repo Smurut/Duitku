@@ -5,18 +5,22 @@ use egui::{Align, FontId, Layout, RichText, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{theme, widgets, Action, PageContext};
+use crate::i18n::{t, tf, Key};
 use crate::services::ledger::find_category;
 use crate::services::reports::{self, BudgetLevel, BudgetStatus, Period};
 use crate::utils::formatting::month_name;
 
 pub fn show(ui: &mut Ui, cx: &mut PageContext, month: &mut NaiveDate) {
     let shown = *month;
-    widgets::page_header(ui, "Anggaran", "Batasi pengeluaran tiap kategori per bulan", |ui| {
-        if widgets::primary_button(ui, &format!("{}  Atur anggaran", ph::PLUS)).clicked() {
-            cx.emit(Action::EditBudget { month: shown, category_id: None });
+    widgets::page_header(ui, t(Key::NavBudgets), t(Key::BudSubtitle), |ui| {
+        if widgets::primary_button(ui, &format!("{}  {}", ph::PLUS, t(Key::BudSet))).clicked() {
+            cx.emit(Action::EditBudget {
+                month: shown,
+                category_id: None,
+            });
         }
         if ui
-            .button(format!("{}  Salin bulan lalu", ph::COPY))
+            .button(format!("{}  {}", ph::COPY, t(Key::BudCopy)))
             .clicked()
         {
             cx.emit(Action::CopyBudgets(shown));
@@ -34,8 +38,8 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, month: &mut NaiveDate) {
             widgets::empty_state(
                 ui,
                 ph::CHART_PIE_SLICE,
-                "Belum ada anggaran untuk bulan ini",
-                "Tekan \"Atur anggaran\" atau salin dari bulan sebelumnya.",
+                t(Key::BudEmptyTitle),
+                t(Key::BudEmptyText),
             );
         });
         return;
@@ -44,14 +48,20 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, month: &mut NaiveDate) {
     let limit = list.iter().fold(0i64, |a, b| a.saturating_add(b.limit));
     let spent = list.iter().fold(0i64, |a, b| a.saturating_add(b.spent));
     widgets::card(ui, |ui| {
-        widgets::card_title(ui, "Total anggaran");
+        widgets::card_title(ui, t(Key::BudTotal));
         let level = reports::budget_level(spent, limit, cx.data.settings.budget_warning_percent);
         let color = widgets::level_color(ui, level);
         let ratio = (spent as f64 / limit.max(1) as f64) as f32;
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Terpakai {} dari {}", cx.money(spent), cx.money(limit)));
+            ui.label(tf(
+                Key::BudgetUsedOf,
+                &[("used", &cx.money(spent)), ("limit", &cx.money(limit))],
+            ));
             ui.label(RichText::new(widgets::percent(ratio)).color(color));
-            widgets::muted(ui, format!("Sisa {}", cx.money(limit - spent)));
+            widgets::muted(
+                ui,
+                tf(Key::BudRemaining, &[("amount", &cx.money(limit - spent))]),
+            );
         });
         widgets::progress(ui, "budget_total", ratio, color);
     });
@@ -67,13 +77,20 @@ fn budget_card(ui: &mut Ui, cx: &mut PageContext, b: &BudgetStatus, month: Naive
     widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             widgets::badge(ui, 34.0, &category.icon, category.color);
-            let name = RichText::new(&category.name).font(FontId::new(15.0, theme::bold()));
+            let name = RichText::new(category.display_name().into_owned())
+                .font(FontId::new(15.0, theme::bold()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::icon_button(ui, ph::TRASH, "Hapus anggaran").clicked() {
-                    cx.emit(Action::DeleteBudget { month, category_id: b.category_id.clone() });
+                if widgets::icon_button(ui, ph::TRASH, t(Key::DeleteBudgetTitle)).clicked() {
+                    cx.emit(Action::DeleteBudget {
+                        month,
+                        category_id: b.category_id.clone(),
+                    });
                 }
-                if widgets::icon_button(ui, ph::PENCIL_SIMPLE, "Ubah batas").clicked() {
-                    cx.emit(Action::EditBudget { month, category_id: Some(b.category_id.clone()) });
+                if widgets::icon_button(ui, ph::PENCIL_SIMPLE, t(Key::BudEditTip)).clicked() {
+                    cx.emit(Action::EditBudget {
+                        month,
+                        category_id: Some(b.category_id.clone()),
+                    });
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(egui::Label::new(name).truncate());
@@ -84,20 +101,32 @@ fn budget_card(ui: &mut Ui, cx: &mut PageContext, b: &BudgetStatus, month: Naive
         widgets::progress(ui, ("budget", &b.category_id), b.ratio(), color);
         ui.horizontal(|ui| {
             let status = match b.level {
-                BudgetLevel::Normal => format!("{}  Aman", ph::CHECK_CIRCLE),
-                BudgetLevel::Warning => format!("{}  Mendekati batas", ph::WARNING),
-                BudgetLevel::Over => format!("{}  Melewati batas", ph::WARNING),
+                BudgetLevel::Normal => format!("{}  {}", ph::CHECK_CIRCLE, t(Key::BudStatusOk)),
+                BudgetLevel::Warning => format!("{}  {}", ph::WARNING, t(Key::BudStatusWarn)),
+                BudgetLevel::Over => format!("{}  {}", ph::WARNING, t(Key::BudStatusOver)),
             };
             ui.label(RichText::new(status).color(color));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(widgets::percent(b.ratio())).color(color));
             });
         });
-        widgets::muted(ui, format!("Terpakai {} / {}", cx.money(b.spent), cx.money(b.limit)));
+        widgets::muted(
+            ui,
+            tf(
+                Key::BudSpentSlash,
+                &[("spent", &cx.money(b.spent)), ("limit", &cx.money(b.limit))],
+            ),
+        );
         if b.remaining() >= 0 {
-            ui.label(format!("Sisa {}", cx.money(b.remaining())));
+            ui.label(tf(
+                Key::BudRemaining,
+                &[("amount", &cx.money(b.remaining()))],
+            ));
         } else {
-            ui.colored_label(color, format!("Lebih {}", cx.money(-b.remaining())));
+            ui.colored_label(
+                color,
+                tf(Key::BudOverBy, &[("amount", &cx.money(-b.remaining()))]),
+            );
         }
     });
 }

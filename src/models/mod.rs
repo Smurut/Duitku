@@ -5,6 +5,8 @@ pub mod transaction;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
+
 pub use budget::Budget;
 pub use category::Category;
 pub use savings::SavingsGoal;
@@ -62,6 +64,8 @@ pub enum CurrencyStyle {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    /// Bahasa antarmuka. File lama tanpa field ini dibaca sebagai Indonesia.
+    pub language: Language,
     pub currency_style: CurrencyStyle,
     /// Tampilkan ",00" di belakang nominal.
     pub show_decimals: bool,
@@ -79,6 +83,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::Dark,
+            language: Language::Id,
             currency_style: CurrencyStyle::Compact,
             show_decimals: false,
             ui_scale: 1.0,

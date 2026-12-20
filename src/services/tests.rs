@@ -44,7 +44,10 @@ fn balance_and_month_totals() {
     assert_eq!(reports::balance(&data.transactions, today), 3_050_000);
     assert_eq!(reports::future_count(&data.transactions, today), 1);
     let dec = reports::totals(&data.transactions, reports::month_range(today));
-    assert_eq!((dec.income, dec.expense, dec.net()), (1_000_000, 1_650_000, -650_000));
+    assert_eq!(
+        (dec.income, dec.expense, dec.net()),
+        (1_000_000, 1_650_000, -650_000)
+    );
 }
 
 #[test]
@@ -53,12 +56,30 @@ fn rejects_invalid_transactions() {
     let today = date(2026, 12, 17);
     let good = tx("x", TxKind::Expense, "exp-makanan", 10, today);
     let cases = [
-        Transaction { amount: 0, ..good.clone() },
-        Transaction { amount: -5, ..good.clone() },
-        Transaction { name: "   ".into(), ..good.clone() },
-        Transaction { category_id: "inc-gaji".into(), ..good.clone() },
-        Transaction { category_id: "tidak-ada".into(), ..good.clone() },
-        Transaction { date: date(1900, 1, 1), ..good.clone() },
+        Transaction {
+            amount: 0,
+            ..good.clone()
+        },
+        Transaction {
+            amount: -5,
+            ..good.clone()
+        },
+        Transaction {
+            name: "   ".into(),
+            ..good.clone()
+        },
+        Transaction {
+            category_id: "inc-gaji".into(),
+            ..good.clone()
+        },
+        Transaction {
+            category_id: "tidak-ada".into(),
+            ..good.clone()
+        },
+        Transaction {
+            date: date(1900, 1, 1),
+            ..good.clone()
+        },
     ];
     for bad in cases {
         assert!(ledger::upsert_transaction(&mut data, bad).is_err());
@@ -88,7 +109,10 @@ fn budgets_follow_transactions() {
     ledger::set_budget(&mut data, "2026-12", "exp-makanan", 1_000_000).unwrap();
     ledger::set_budget(&mut data, "2026-12", "exp-tagihan", 1_000_000).unwrap();
     let s = reports::budget_statuses(&data, today);
-    assert_eq!((s[0].spent, s[0].level, s[0].remaining()), (1_200_000, Over, -200_000));
+    assert_eq!(
+        (s[0].spent, s[0].level, s[0].remaining()),
+        (1_200_000, Over, -200_000)
+    );
     assert_eq!((s[1].spent, s[1].level), (450_000, Normal));
 
     ledger::upsert_transaction(
@@ -118,7 +142,11 @@ fn category_rules() {
         color: [1, 2, 3],
     };
     ledger::upsert_category(&mut data, custom.clone()).unwrap();
-    let duplicate = Category { id: "kopi2".into(), name: " kopi ".into(), ..custom };
+    let duplicate = Category {
+        id: "kopi2".into(),
+        name: " kopi ".into(),
+        ..custom
+    };
     assert!(ledger::upsert_category(&mut data, duplicate).is_err());
     ledger::set_budget(&mut data, "2026-12", "kopi", 50_000).unwrap();
     ledger::delete_category(&mut data, "kopi").unwrap();
@@ -148,7 +176,10 @@ fn periods_and_trends() {
     use reports::Period::{Daily, Monthly, Weekly, Yearly};
     let today = date(2026, 12, 17); // Kamis
     let week = Weekly.range(today);
-    assert_eq!((week.start, week.end), (date(2026, 12, 14), date(2026, 12, 20)));
+    assert_eq!(
+        (week.start, week.end),
+        (date(2026, 12, 14), date(2026, 12, 20))
+    );
     assert_eq!(Monthly.range(date(2028, 2, 10)).end, date(2028, 2, 29));
     assert_eq!(Monthly.shift(date(2026, 1, 31), 1), date(2026, 2, 28));
     assert_eq!(Yearly.shift(today, -1), date(2025, 12, 17));
@@ -161,7 +192,10 @@ fn periods_and_trends() {
     assert_eq!(year[10].totals.expense, 300_000);
     assert_eq!(year[11].totals.expense, 1_650_000);
     let six = reports::monthly_trend(&data.transactions, today, 6);
-    assert_eq!((six.len(), six[0].label.as_str(), six[5].label.as_str()), (6, "Jul", "Des"));
+    assert_eq!(
+        (six.len(), six[0].label.as_str(), six[5].label.as_str()),
+        (6, "Jul", "Des")
+    );
 }
 
 #[test]
@@ -169,12 +203,33 @@ fn search_filter_sort() {
     use reports::{query, Filter, SortOrder};
     let data = sample();
     let by = |f: Filter| -> Vec<String> {
-        query(&data.transactions, &f).iter().map(|t| t.id.clone()).collect()
+        query(&data.transactions, &f)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect()
     };
     assert_eq!(by(Filter::default()), ["e", "d", "c", "b", "a"]);
-    assert_eq!(by(Filter { sort: SortOrder::Oldest, ..Default::default() })[0], "a");
-    assert_eq!(by(Filter { sort: SortOrder::Largest, ..Default::default() })[0], "a");
-    assert_eq!(by(Filter { search: "SAKSI C".into(), ..Default::default() }), ["c"]);
+    assert_eq!(
+        by(Filter {
+            sort: SortOrder::Oldest,
+            ..Default::default()
+        })[0],
+        "a"
+    );
+    assert_eq!(
+        by(Filter {
+            sort: SortOrder::Largest,
+            ..Default::default()
+        })[0],
+        "a"
+    );
+    assert_eq!(
+        by(Filter {
+            search: "SAKSI C".into(),
+            ..Default::default()
+        }),
+        ["c"]
+    );
     let f = Filter {
         kind: Some(TxKind::Expense),
         category_id: Some("exp-makanan".into()),

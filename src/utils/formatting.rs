@@ -2,6 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::i18n::{t, tf, Key};
 use crate::models::{CurrencyStyle, Settings, MAX_AMOUNT};
 
 /// 1500000 -> "1.500.000"
@@ -25,25 +26,33 @@ pub fn money(amount: i64, settings: &Settings) -> String {
     };
     let sign = if amount < 0 { "-" } else { "" };
     let decimals = if settings.show_decimals { ",00" } else { "" };
-    format!("{sign}{prefix}{}{decimals}", group_thousands(amount.unsigned_abs()))
+    format!(
+        "{sign}{prefix}{}{decimals}",
+        group_thousands(amount.unsigned_abs())
+    )
 }
 
 /// Versi ringkas untuk sumbu grafik: 1,5 jt, 250 rb.
 pub fn money_short(value: f64) -> String {
     let abs = value.abs();
     let (scaled, unit) = if abs >= 1e12 {
-        (value / 1e12, " T")
+        (value / 1e12, Some(Key::UnitTrillion))
     } else if abs >= 1e9 {
-        (value / 1e9, " M")
+        (value / 1e9, Some(Key::UnitBillion))
     } else if abs >= 1e6 {
-        (value / 1e6, " jt")
+        (value / 1e6, Some(Key::UnitMillion))
     } else if abs >= 1e3 {
-        (value / 1e3, " rb")
+        (value / 1e3, Some(Key::UnitThousand))
     } else {
-        (value, "")
+        (value, None)
     };
+    // Pemisah desimal tetap koma, sama seperti format Rupiah di seluruh aplikasi.
     let text = format!("{scaled:.1}").replace('.', ",");
-    format!("{}{unit}", text.trim_end_matches(",0"))
+    let number = text.trim_end_matches(",0");
+    match unit {
+        Some(unit) => format!("{number} {}", t(unit)),
+        None => number.to_owned(),
+    }
 }
 
 /// Menerima "1500000", "1.500.000", "Rp 1.500.000", "1.500.000,00".
@@ -57,17 +66,17 @@ pub fn parse_amount(input: &str) -> Result<i64, String> {
         text = text[3..].to_owned();
     }
     if text.is_empty() {
-        return Err("Nominal wajib diisi.".into());
+        return Err(t(Key::ErrAmountRequired).into());
     }
     if text.starts_with('-') {
-        return Err("Nominal tidak boleh negatif.".into());
+        return Err(t(Key::ErrAmountNegative).into());
     }
-    let invalid = || "Nominal tidak valid. Contoh yang benar: 1500000 atau 1.500.000".to_owned();
+    let invalid = || t(Key::ErrAmountInvalid).to_owned();
 
     let integer = match text.split_once(',') {
         Some((int, frac)) => {
             if frac.is_empty() || !frac.chars().all(|c| c == '0') {
-                return Err("Rupiah harus bilangan bulat (tanpa sen).".into());
+                return Err(t(Key::ErrAmountWhole).into());
             }
             int
         }
@@ -84,33 +93,73 @@ pub fn parse_amount(input: &str) -> Result<i64, String> {
     }
     match groups.concat().parse::<i64>() {
         Ok(v) if v <= MAX_AMOUNT => Ok(v),
-        _ => Err("Nominal terlalu besar.".into()),
+        _ => Err(tf(Key::ErrTooLarge, &[("what", &t(Key::FldAmount))])),
     }
 }
 
-const MONTHS: [&str; 12] = [
-    "Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September",
-    "Oktober", "November", "Desember",
+const MONTHS: [Key; 12] = [
+    Key::Month1,
+    Key::Month2,
+    Key::Month3,
+    Key::Month4,
+    Key::Month5,
+    Key::Month6,
+    Key::Month7,
+    Key::Month8,
+    Key::Month9,
+    Key::Month10,
+    Key::Month11,
+    Key::Month12,
 ];
-const DAYS: [&str; 7] = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
+const DAYS: [Key; 7] = [
+    Key::Weekday1,
+    Key::Weekday2,
+    Key::Weekday3,
+    Key::Weekday4,
+    Key::Weekday5,
+    Key::Weekday6,
+    Key::Weekday7,
+];
 
 pub fn month_name(month: u32) -> &'static str {
-    MONTHS[(month.clamp(1, 12) - 1) as usize]
+    t(MONTHS[(month.clamp(1, 12) - 1) as usize])
 }
 
-/// "17 Des 2026"
+/// Tiga huruf pertama nama bulan: "Des" / "Dec".
+pub fn month_abbrev(month: u32) -> String {
+    month_name(month).chars().take(3).collect()
+}
+
+/// Nama hari, Senin = 0.
+pub fn weekday_name(index_from_monday: u32) -> &'static str {
+    t(DAYS[(index_from_monday % 7) as usize])
+}
+
+/// "17 Des 2026" / "Dec 17, 2026"
 pub fn date_short(date: NaiveDate) -> String {
-    format!("{} {} {}", date.day(), &month_name(date.month())[..3], date.year())
+    tf(
+        Key::DateShort,
+        &[
+            ("day", &date.day()),
+            ("month", &month_abbrev(date.month())),
+            ("year", &date.year()),
+        ],
+    )
 }
 
-/// "Kamis, 17 Desember 2026"
+/// "Kamis, 17 Desember 2026" / "Thursday, December 17, 2026"
 pub fn date_long(date: NaiveDate) -> String {
-    format!(
-        "{}, {} {} {}",
-        DAYS[date.weekday().num_days_from_monday() as usize],
-        date.day(),
-        month_name(date.month()),
-        date.year()
+    tf(
+        Key::DateLong,
+        &[
+            (
+                "weekday",
+                &weekday_name(date.weekday().num_days_from_monday()),
+            ),
+            ("day", &date.day()),
+            ("month", &month_name(date.month())),
+            ("year", &date.year()),
+        ],
     )
 }
 
@@ -133,12 +182,47 @@ mod tests {
 
     #[test]
     fn parses_amounts() {
-        for ok in ["1500000", "1.500.000", "Rp1.500.000", "rp 1.500.000,00", "IDR 1500000"] {
+        for ok in [
+            "1500000",
+            "1.500.000",
+            "Rp1.500.000",
+            "rp 1.500.000,00",
+            "IDR 1500000",
+        ] {
             assert_eq!(parse_amount(ok), Ok(1_500_000), "{ok}");
         }
-        for bad in ["", "abc", "-5", "1.5", "15.00.000", "1,5", "1..000", "9999999999999999999"] {
+        for bad in [
+            "",
+            "abc",
+            "-5",
+            "1.5",
+            "15.00.000",
+            "1,5",
+            "1..000",
+            "9999999999999999999",
+        ] {
             assert!(parse_amount(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn dates_and_units_follow_language_but_money_does_not() {
+        use crate::i18n::{set_language, Language};
+        let d = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let s = Settings::default();
+        set_language(Language::En);
+        assert_eq!(date_short(d), "Dec 17, 2026");
+        assert_eq!(date_long(d), "Thursday, December 17, 2026");
+        assert_eq!(month_abbrev(5), "May");
+        assert_eq!(money_short(1_500_000.0), "1,5 M");
+        assert_eq!(money_short(250_000.0), "250 K");
+        assert_eq!(money_short(3e9), "3 B");
+        // Format Rupiah dan penguraian angka tidak bergantung bahasa.
+        assert_eq!(money(1_500_000, &s), "Rp1.500.000");
+        assert_eq!(parse_amount("Rp 1.500.000"), Ok(1_500_000));
+        assert!(parse_amount("-5").unwrap_err().contains("negative"));
+        set_language(Language::Id);
+        assert!(parse_amount("-5").unwrap_err().contains("negatif"));
     }
 
     #[test]
