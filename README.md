@@ -1,7 +1,7 @@
 # DuitKu
 
 Aplikasi desktop pengelola keuangan pribadi untuk Windows 10/11 (x64), ditulis dengan Rust,
-`eframe`/`egui` 0.29. Berjalan 100% offline; data disimpan sebagai file JSON di komputer Anda.
+`eframe`/`egui` 0.29. Data disimpan sebagai file JSON di komputer Anda. Satu-satunya akses internet adalah pembaruan kurs (opsional, bisa dimatikan di Pengaturan); selain itu aplikasi berjalan offline.
 
 ## Fitur
 
@@ -17,7 +17,16 @@ Aplikasi desktop pengelola keuangan pribadi untuk Windows 10/11 (x64), ditulis d
 - **Laporan**: harian, mingguan (Senin-Minggu), bulanan, tahunan; total, selisih, kategori terbesar, grafik tren.
 - **Ekspor/backup**: CSV transaksi (Excel-friendly, titik koma + BOM UTF-8), JSON backup seluruh data,
   restore dengan konfirmasi.
-- **Pengaturan**: tema gelap/terang, format Rupiah, skala UI, animasi, baris ringkas, ambang peringatan,
+- **Multi-currency**: IDR, USD, EUR, GBP, JPY, SGD. Pilih mata uang utama di Pengaturan; transaksi bisa dicatat
+  dalam mata uang apa pun. Total, saldo, dan grafik dikonversi ke mata uang utama dengan kurs terkini; nominal
+  asli tidak pernah berubah. Anggaran dan target tabungan punya mata uang sendiri yang dikunci saat dibuat.
+  Data lama otomatis dianggap IDR.
+- **Kurs**: diambil dari [Frankfurter](https://frankfurter.dev) (tanpa API key; yang dikirim hanya kode mata uang),
+  disimpan di `duitku-rates.json`, dipakai saat offline atau bila pembaruan gagal. Waktu pembaruan dan status
+  tampil di Pengaturan. Toggle "Perbarui kurs otomatis" (default aktif) dan tombol "Perbarui sekarang".
+- **Bahasa**: Bahasa Indonesia (default) dan English; ganti di Pengaturan, berlaku langsung tanpa restart,
+  tersimpan di `settings.language` (`"id"` / `"en"`). Pemisah angka mengikuti bahasa: Indonesia `1.500.000,50`, English `1,500,000.50`.
+- **Pengaturan**: tema gelap/terang, bahasa, format Rupiah, skala UI, animasi, baris ringkas, ambang peringatan,
   lokasi data, backup, restore, reset (harus mengetik `HAPUS`).
 
 Pintasan: `Ctrl+N` transaksi baru, `Ctrl+Enter` simpan, `Esc` tutup dialog.
@@ -54,7 +63,9 @@ cargo test
 ```
 
 Mencakup perhitungan saldo/anggaran/laporan, validasi, filter dan urutan, simpan-muat JSON, file rusak,
-backup/restore, ekspor CSV, dan format Rupiah.
+backup/restore, ekspor CSV, format Rupiah, sistem terjemahan (kunci lengkap di kedua bahasa, placeholder
+sama, tanpa teks ganda, fallback ke Indonesia), penyimpanan bahasa, dan render UI tanpa tampilan (kebocoran
+teks bahasa lain pada setiap halaman dan dialog).
 
 ## Lokasi data
 
@@ -89,8 +100,38 @@ src/
   storage/                     json (penyimpanan aman), export (CSV/backup)
   ui/                          dashboard, transactions, categories, budgets, savings,
                                reports, settings, dialogs, charts, widgets, theme, icons
+  currency/                    Currency, RateTable/Converter (konversi), fetch (HTTP), sync (jadwal pembaruan)
+  i18n/                        messages.rs (satu-satunya tabel teks), mod.rs (Language, t(), tf())
   utils/formatting.rs          format & parsing Rupiah, tanggal Indonesia
 ```
 
 Logika bisnis ada di `services/` tanpa ketergantungan pada UI; halaman UI hanya membaca data dan
 mengirim `Action` ke `app.rs`.
+
+## Menambah teks atau bahasa
+
+- Teks baru: tambahkan satu baris `Nama { id: "...", en: "..." }` di `src/i18n/messages.rs`, lalu pakai
+  `t(Key::Nama)` atau `tf(Key::Nama, &[("n", &5)])` untuk placeholder `{n}` (plural: `{n:satu|banyak}`).
+  `en` kosong berarti memakai teks Indonesia (fallback). Tes memastikan kunci tidak terpakai/duplikat.
+- Bahasa baru: tambah varian di `Language` (`src/i18n/mod.rs`) dan kolom teksnya di makro `messages!`.
+- Nama kategori bawaan disimpan dalam bahasa Indonesia di file data dan diterjemahkan saat ditampilkan.
+- Tanggal memakai nama bulan/hari sesuai bahasa; pemilih tanggal adalah komponen sendiri (`ui/widgets.rs`).
+
+## Multi-currency: cara kerja dan data
+
+- **Satuan terkecil**: `amount` disimpan sebagai bilangan bulat dalam satuan terkecil mata uangnya
+  (IDR dan JPY tanpa desimal, USD/EUR/GBP/SGD dalam sen). Karena IDR tanpa desimal, data lama tetap benar.
+- **Field baru** (semuanya opsional di file lama): `currency` pada transaksi, anggaran, dan target tabungan
+  (default `IDR`); `settings.main_currency` (default `IDR`); `settings.auto_update_rates` (default `true`).
+  `schema_version` naik 1 -> 2.
+- **Migrasi tidak destruktif**: file versi 1 dibaca apa adanya (semua IDR). Sebelum penyimpanan pertama sebagai
+  versi 2, salinan persis file lama dibuat sekali sebagai `duitku-data.v1-backup.json` dan tidak pernah ditimpa.
+  Backup lama tetap bisa di-restore. Backup baru (versi 2) ditolak aplikasi lama dengan pesan jelas.
+- **Pembulatan**: nominal dijumlahkan dulu per mata uang asli (tepat), lalu dikonversi satu kali per mata uang,
+  dibulatkan setengah menjauhi nol ke satuan terkecil tujuan (JPY dan IDR menjadi bilangan bulat). Perhitungan
+  memakai bilangan bulat `i128`, bukan `f64`.
+- **Kurs tidak tersedia**: bila tidak ada kurs tersimpan, transaksi dalam mata uang lain tidak dihitung ke total
+  dan dashboard menampilkan peringatan; transaksi tidak pernah diubah atau dianggap nol diam-diam.
+- **Kurs terkini, bukan kurs historis**: total historis ikut bergeser bila kurs berubah. Kurs terkunci per
+  transaksi adalah pengembangan lanjutan.
+- **Alamat API**: `DUITKU_RATES_URL` dapat mengganti alamat (untuk pengujian dengan server lokal).

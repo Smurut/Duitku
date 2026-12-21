@@ -5,18 +5,24 @@ pub mod transaction;
 
 use serde::{Deserialize, Serialize};
 
+use crate::currency::Currency;
+use crate::i18n::Language;
+
 pub use budget::Budget;
 pub use category::Category;
 pub use savings::SavingsGoal;
 pub use transaction::{PaymentMethod, Transaction, TxKind};
 
 /// Versi format file data. Naikkan bila struktur berubah.
-pub const SCHEMA_VERSION: u32 = 1;
+/// 2: menambah mata uang (transaksi, anggaran, target) dan pengaturan mata uang utama.
+/// File versi 1 tetap bisa dibaca; semua nominalnya dianggap IDR.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Batas nominal agar penjumlahan tidak pernah meluap (999 triliun).
 pub const MAX_AMOUNT: i64 = 999_999_999_999_999;
 
-/// Seluruh isi file data DuitKu. Semua uang disimpan sebagai rupiah bulat (i64).
+/// Seluruh isi file data DuitKu. Uang disimpan sebagai bilangan bulat (i64) dalam satuan
+/// terkecil mata uangnya; tanpa field mata uang berarti rupiah.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppData {
     pub schema_version: u32,
@@ -62,8 +68,14 @@ pub enum CurrencyStyle {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    /// Bahasa antarmuka. File lama tanpa field ini dibaca sebagai Indonesia.
+    pub language: Language,
+    /// Mata uang utama: semua total, saldo, dan grafik ditampilkan dalam mata uang ini.
+    pub main_currency: Currency,
+    /// Ambil kurs otomatis dari internet. Bila mati, aplikasi tetap 100% offline.
+    pub auto_update_rates: bool,
     pub currency_style: CurrencyStyle,
-    /// Tampilkan ",00" di belakang nominal.
+    /// Tampilkan ",00" di belakang nominal mata uang tanpa desimal (IDR).
     pub show_decimals: bool,
     /// Skala antarmuka (zoom), 0.8 - 1.5.
     pub ui_scale: f32,
@@ -79,6 +91,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::Dark,
+            language: Language::Id,
+            main_currency: Currency::Idr,
+            auto_update_rates: true,
             currency_style: CurrencyStyle::Compact,
             show_decimals: false,
             ui_scale: 1.0,

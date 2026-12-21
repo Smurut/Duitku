@@ -2,10 +2,16 @@
 
 use std::path::PathBuf;
 
-use chrono::{Local, NaiveDate};
-use egui::{Align, Align2, Color32, Context, FontId, Id, Key, Layout, RichText, Sense, Ui};
+use std::sync::Arc;
+
+use chrono::{Local, NaiveDate, Utc};
+use egui::{Align, Align2, Color32, Context, FontId, Id, Layout, RichText, Sense, Ui};
 use egui_phosphor::regular as ph;
 
+use crate::currency::fetch::HttpSource;
+use crate::currency::sync::RateSync;
+use crate::currency::RatesState;
+use crate::i18n::{self, t, tf, Key};
 use crate::models::{AppData, TxKind};
 use crate::services::ledger::{self, find_category};
 use crate::storage::{export, json, LoadError, Storage};
@@ -16,7 +22,7 @@ use crate::ui::dialogs::{
 use crate::ui::reports::ReportsState;
 use crate::ui::transactions::TransactionsState;
 use crate::ui::{self, icons, theme, widgets, Action, Page, PageContext};
-use crate::utils::formatting::{group_thousands, money, month_name};
+use crate::utils::formatting::{money_in, month_name, plain_amount};
 
 enum Mode {
     /// Folder data tidak bisa dipakai (mis. aplikasi sudah terbuka).
@@ -31,9 +37,23 @@ struct Session {
     data: AppData,
     /// Terisi bila penyimpanan terakhir gagal.
     save_error: Option<String>,
+    /// Kurs tersimpan dan status pembaruan terakhir.
+    rates: RatesState,
+    sync: RateSync,
 }
 
 impl Session {
+    fn new(storage: Storage, data: AppData) -> Self {
+        let rates = RatesState::new(storage.load_rates());
+        Self {
+            storage,
+            data,
+            save_error: None,
+            rates,
+            sync: RateSync::new(Arc::new(HttpSource::from_env())),
+        }
+    }
+
     fn save(&mut self) {
         self.save_error = self.storage.save(&self.data).err();
     }
@@ -78,7 +98,11 @@ impl View {
             Err(t) => (t, true),
         };
         let seconds = if error { 8.0 } else { 3.5 };
-        self.toast = Some(Toast { text, error, until: now + seconds });
+        self.toast = Some(Toast {
+            text,
+            error,
+            until: now + seconds,
+        });
     }
 
     fn open(&mut self, dialog: Dialog) {
@@ -93,12 +117,18 @@ pub struct DuitKuApp {
 }
 
 fn start() -> Mode {
-    let storage = match json::default_dir().and_then(Storage::open) {
+    let dir = match json::default_dir() {
+        Ok(dir) => dir,
+        Err(e) => return Mode::Fatal(e),
+    };
+    // Bahasa dibaca lebih dulu agar pesan error saat start pun sesuai pilihan pengguna.
+    i18n::set_language(json::peek_language(&dir));
+    let storage = match Storage::open(dir) {
         Ok(s) => s,
         Err(e) => return Mode::Fatal(e),
     };
     match storage.load() {
-        Ok(data) => Mode::Ready(Box::new(Session { storage, data, save_error: None })),
+        Ok(data) => Mode::Ready(Box::new(Session::new(storage, data))),
         Err(e) => Mode::Recovery(storage, e.to_string()),
     }
 }
@@ -131,6 +161,10 @@ impl DuitKuApp {
 impl eframe::App for DuitKuApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.view.today = Local::now().date_naive();
+        // Bahasa aktif mengikuti pengaturan pada setiap frame, jadi pergantian langsung berlaku.
+        if let Mode::Ready(session) = &self.mode {
+            i18n::set_language(session.data.settings.language);
+        }
         // Perbarui tanggal walau aplikasi dibiarkan terbuka melewati tengah malam.
         ctx.request_repaint_after(std::time::Duration::from_secs(60));
 
@@ -165,9 +199,9 @@ impl eframe::App for DuitKuApp {
 
 fn fatal_screen(ctx: &Context, message: &str) {
     egui::CentralPanel::default().show(ctx, |ui| {
-        widgets::empty_state(ui, ph::WARNING, "DuitKu tidak bisa dibuka", message);
+        widgets::empty_state(ui, ph::WARNING, t(Key::FatalTitle), message);
         ui.vertical_centered(|ui| {
-            if ui.button("Tutup").clicked() {
+            if ui.button(t(Key::Close)).clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
@@ -189,44 +223,48 @@ impl DuitKuApp {
         let mut open_folder = false;
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                widgets::empty_state(
-                    ui,
-                    ph::WARNING,
-                    "File data bermasalah",
-                    "Tidak ada yang dihapus atau ditimpa. Pilih cara melanjutkan.",
-                );
+                widgets::empty_state(ui, ph::WARNING, t(Key::RecTitle), t(Key::RecText));
                 widgets::card(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(message).color(theme::palette(ui).expense)).wrap());
                     ui.add(
-                        egui::Label::new(RichText::new(storage.data_path().display().to_string()).monospace())
+                        egui::Label::new(RichText::new(message).color(theme::palette(ui).expense))
                             .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(storage.data_path().display().to_string()).monospace(),
+                        )
+                        .wrap(),
                     );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.add_enabled_ui(storage.previous_path().exists(), |ui| {
-                            if widgets::primary_button(ui, "Pulihkan salinan otomatis (.bak)").clicked() {
+                            if widgets::primary_button(ui, t(Key::RecUseBak)).clicked() {
                                 choice = Some(Recover::Previous);
                             }
                         });
-                        if ui.button("Restore dari file backup…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                        if ui.button(t(Key::RecRestoreFile)).clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("JSON", &["json"])
+                                .pick_file()
+                            {
                                 choice = Some(Recover::File(path));
                             }
                         }
-                        if ui.button("Mulai dengan data kosong").clicked() {
+                        if ui.button(t(Key::RecFresh)).clicked() {
                             choice = Some(Recover::Fresh);
                         }
-                        open_folder = ui.button("Buka folder data").clicked();
-                        if ui.button("Keluar").clicked() {
+                        open_folder = ui.button(t(Key::RecOpenFolder)).clicked();
+                        if ui.button(t(Key::Exit)).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
-                    widgets::muted(ui, "File yang rusak akan disalin dengan nama duitku-data.rusak-….json.");
+                    widgets::muted(ui, t(Key::RecNote));
                 });
             });
         });
         if open_folder {
-            let result = open_in_explorer(storage.dir()).map(|()| "Folder dibuka.".to_owned());
+            let result =
+                open_in_explorer(storage.dir()).map(|()| t(Key::ToastFolderOpened).to_owned());
             self.view.toast(ctx, result);
         }
         let Some(choice) = choice else {
@@ -235,7 +273,12 @@ impl DuitKuApp {
         let source: Result<AppData, LoadError> = match choice {
             Recover::Previous => json::read_data(&storage.previous_path()),
             Recover::File(path) => json::read_data(&path),
-            Recover::Fresh => Ok(AppData::default()),
+            Recover::Fresh => {
+                // Data baru, tetapi pilihan bahasa tetap dipertahankan.
+                let mut data = AppData::default();
+                data.settings.language = i18n::language();
+                Ok(data)
+            }
         };
         let result = source
             .map_err(|e| e.to_string())
@@ -248,9 +291,9 @@ impl DuitKuApp {
                 else {
                     return;
                 };
-                self.mode = Mode::Ready(Box::new(Session { storage, data, save_error: None }));
+                self.mode = Mode::Ready(Box::new(Session::new(storage, data)));
                 self.view.apply_theme = true;
-                self.view.toast(ctx, Ok("Data berhasil dipulihkan.".into()));
+                self.view.toast(ctx, Ok(t(Key::ToastDataRecovered).into()));
             }
             Err(e) => self.view.toast(ctx, Err(e)),
         }
@@ -259,9 +302,39 @@ impl DuitKuApp {
 
 // ---------- Layar utama ----------
 
+/// Ambil hasil pembaruan kurs yang selesai, dan mulai pembaruan otomatis bila sudah waktunya.
+fn rates_tick(ctx: &Context, session: &mut Session, view: &mut View) {
+    if let Some(result) = session.sync.poll(&mut session.rates) {
+        let manual = std::mem::take(&mut session.sync.manual);
+        match result {
+            Ok(()) => {
+                let saved = match &session.rates.table {
+                    Some(table) => session.storage.save_rates(table),
+                    None => Ok(()),
+                };
+                match saved {
+                    Err(e) => view.toast(ctx, Err(e)),
+                    Ok(()) if manual => view.toast(ctx, Ok(t(Key::RatesUpdated).into())),
+                    Ok(()) => {}
+                }
+            }
+            Err(e) if manual => view.toast(ctx, Err(ui::rate_failure_text(&e).into())),
+            Err(_) => {}
+        }
+    }
+    let now = Utc::now();
+    if session
+        .sync
+        .due(session.data.settings.auto_update_rates, &session.rates, now)
+    {
+        session.sync.start(ctx, &mut session.rates, false, now);
+    }
+}
+
 fn run(ctx: &Context, session: &mut Session, view: &mut View) {
+    rates_tick(ctx, session, view);
     let modal_open = view.dialog.is_some();
-    if !modal_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
+    if !modal_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
         let form = TxForm::new(&session.data, TxKind::Expense, view.today);
         view.open(Dialog::Transaction(form));
     }
@@ -271,11 +344,14 @@ fn run(ctx: &Context, session: &mut Session, view: &mut View) {
     if let Some(error) = session.save_error.clone() {
         egui::TopBottomPanel::top("save_error").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(theme::palette(ui).expense, format!("{}  {error}", ph::WARNING));
-                if ui.button("Coba simpan lagi").clicked() {
+                ui.colored_label(
+                    theme::palette(ui).expense,
+                    format!("{}  {error}", ph::WARNING),
+                );
+                if ui.button(t(Key::SaveRetry)).clicked() {
                     session.save();
                 }
-                if ui.button("Backup ke lokasi lain").clicked() {
+                if ui.button(t(Key::SaveBackupElsewhere)).clicked() {
                     backup(ctx, session, view);
                 }
             });
@@ -302,6 +378,7 @@ fn run(ctx: &Context, session: &mut Session, view: &mut View) {
             data: &session.data,
             today: view.today,
             data_path: &data_path,
+            rates: &session.rates,
             actions: Vec::new(),
         };
         if view.page == Page::Transactions {
@@ -335,8 +412,14 @@ fn sidebar(ctx: &Context, view: &mut View, disabled: bool) {
     let narrow = ctx.screen_rect().width() < 980.0;
     let width = if narrow { 62.0 } else { 210.0 };
     let dark = ctx.style().visuals.dark_mode;
-    let fill = if dark { Color32::from_rgb(18, 23, 36) } else { Color32::WHITE };
-    let frame = egui::Frame::none().fill(fill).inner_margin(egui::Margin::symmetric(10.0, 16.0));
+    let fill = if dark {
+        Color32::from_rgb(18, 23, 36)
+    } else {
+        Color32::WHITE
+    };
+    let frame = egui::Frame::none()
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(10.0, 16.0));
     egui::SidePanel::left("sidebar")
         .resizable(false)
         .exact_width(width)
@@ -363,7 +446,13 @@ fn sidebar(ctx: &Context, view: &mut View, disabled: bool) {
                 }
                 if !narrow {
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        widgets::muted(ui, format!("v{} · offline", env!("CARGO_PKG_VERSION")));
+                        widgets::muted(
+                            ui,
+                            tf(
+                                Key::SidebarFooter,
+                                &[("version", &env!("CARGO_PKG_VERSION"))],
+                            ),
+                        );
                     });
                 }
             });
@@ -380,11 +469,20 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool, narrow: bool) -> bool {
         ui.style().animation_time,
     );
     if hover > 0.0 {
-        let base = if selected { p.accent.gamma_multiply(0.2) } else { p.raised };
-        ui.painter().rect_filled(rect, 10.0, base.gamma_multiply(hover));
+        let base = if selected {
+            p.accent.gamma_multiply(0.2)
+        } else {
+            p.raised
+        };
+        ui.painter()
+            .rect_filled(rect, 10.0, base.gamma_multiply(hover));
     }
     let color = if selected { p.accent } else { p.muted };
-    let icon_x = if narrow { rect.center().x } else { rect.left() + 20.0 };
+    let icon_x = if narrow {
+        rect.center().x
+    } else {
+        rect.left() + 20.0
+    };
     ui.painter().text(
         egui::pos2(icon_x, rect.center().y),
         Align2::CENTER_CENTER,
@@ -409,12 +507,7 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool, narrow: bool) -> bool {
     }
 }
 
-fn confirm(
-    title: &str,
-    message: String,
-    button: &'static str,
-    action: Confirmed,
-) -> Dialog {
+fn confirm(title: &str, message: String, button: &'static str, action: Confirmed) -> Dialog {
     Dialog::Confirm(Confirm {
         title: title.to_owned(),
         message,
@@ -437,19 +530,26 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
             view.open(Dialog::Transaction(form));
         }
         Action::EditTransaction(id) => {
-            if let Some(t) = data.transactions.iter().find(|t| t.id == id) {
-                view.open(Dialog::Transaction(TxForm::edit(t)));
+            if let Some(tx) = data.transactions.iter().find(|tx| tx.id == id) {
+                view.open(Dialog::Transaction(TxForm::edit(tx)));
             }
         }
         Action::ViewTransaction(id) => view.open(Dialog::Detail(id)),
         Action::DeleteTransaction(id) => {
-            if let Some(t) = data.transactions.iter().find(|t| t.id == id) {
-                let message = format!(
-                    "Hapus \"{}\" sebesar {}? Tindakan ini tidak bisa dibatalkan.",
-                    t.name,
-                    money(t.amount, &data.settings)
+            if let Some(tx) = data.transactions.iter().find(|tx| tx.id == id) {
+                let message = tf(
+                    Key::DeleteTxMessage,
+                    &[
+                        ("name", &tx.name),
+                        ("amount", &money_in(tx.amount, tx.currency, &data.settings)),
+                    ],
                 );
-                view.open(confirm("Hapus transaksi", message, "Hapus", Confirmed::DeleteTransaction(id)));
+                view.open(confirm(
+                    t(Key::DeleteTxTitle),
+                    message,
+                    t(Key::Delete),
+                    Confirmed::DeleteTransaction(id),
+                ));
             }
         }
         Action::NewCategory(kind) => view.open(Dialog::Category(CategoryForm {
@@ -464,7 +564,7 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                 view.open(Dialog::Category(CategoryForm {
                     id: Some(c.id.clone()),
                     kind: c.kind,
-                    name: c.name.clone(),
+                    name: c.display_name().into_owned(),
                     icon: c.icon.clone(),
                     color: c.color,
                 }));
@@ -472,51 +572,85 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
         }
         Action::DeleteCategory(id) => {
             if let Some(c) = find_category(data, &id) {
-                let message = format!(
-                    "Hapus kategori \"{}\"? Anggaran kategori ini juga akan dihapus.",
-                    c.name
-                );
-                view.open(confirm("Hapus kategori", message, "Hapus", Confirmed::DeleteCategory(id)));
+                let message = tf(Key::DeleteCatMessage, &[("name", &c.display_name())]);
+                view.open(confirm(
+                    t(Key::DeleteCatTitle),
+                    message,
+                    t(Key::Delete),
+                    Confirmed::DeleteCategory(id),
+                ));
             }
         }
         Action::EditBudget { month, category_id } => {
             let key = ledger::month_key(month);
-            let limit = category_id
-                .as_ref()
-                .and_then(|id| data.budgets.iter().find(|b| b.month == key && &b.category_id == id))
-                .map(|b| group_thousands(b.limit.unsigned_abs()))
+            let existing = category_id.as_ref().and_then(|id| {
+                data.budgets
+                    .iter()
+                    .find(|b| b.month == key && &b.category_id == id)
+            });
+            let limit = existing
+                .map(|b| plain_amount(b.limit, b.currency))
                 .unwrap_or_default();
+            // Anggaran baru memakai mata uang utama; yang sudah ada tetap pada mata uangnya.
+            let currency = existing.map_or(data.settings.main_currency, |b| b.currency);
             let editing = category_id.is_some();
             // Untuk anggaran baru, pilih kategori yang belum punya anggaran.
             let category_id = category_id.unwrap_or_else(|| {
                 data.categories
                     .iter()
                     .filter(|c| c.kind == TxKind::Expense)
-                    .find(|c| !data.budgets.iter().any(|b| b.month == key && b.category_id == c.id))
+                    .find(|c| {
+                        !data
+                            .budgets
+                            .iter()
+                            .any(|b| b.month == key && b.category_id == c.id)
+                    })
                     .or_else(|| data.categories.iter().find(|c| c.kind == TxKind::Expense))
                     .map(|c| c.id.clone())
                     .unwrap_or_default()
             });
-            view.open(Dialog::Budget(BudgetForm { month, category_id, limit, editing }));
+            view.open(Dialog::Budget(BudgetForm {
+                month,
+                category_id,
+                limit,
+                currency,
+                editing,
+            }));
         }
         Action::DeleteBudget { month, category_id } => {
-            let name = find_category(data, &category_id).map_or("?", |c| c.name.as_str());
-            let message = format!("Hapus anggaran \"{name}\" untuk {}?", month_name(chrono::Datelike::month(&month)));
+            let name = find_category(data, &category_id)
+                .map_or_else(|| "?".to_owned(), |c| c.display_name().into_owned());
+            let message = tf(
+                Key::DeleteBudgetMessage,
+                &[
+                    ("name", &name),
+                    ("month", &month_name(chrono::Datelike::month(&month))),
+                ],
+            );
             let month = ledger::month_key(month);
-            view.open(confirm("Hapus anggaran", message, "Hapus", Confirmed::DeleteBudget { month, category_id }));
+            view.open(confirm(
+                t(Key::DeleteBudgetTitle),
+                message,
+                t(Key::Delete),
+                Confirmed::DeleteBudget { month, category_id },
+            ));
         }
         Action::CopyBudgets(month) => {
             let previous = crate::services::reports::Period::Monthly.shift(month, -1);
             let result = session.commit(|d| {
                 ledger::copy_budgets(d, &ledger::month_key(previous), &ledger::month_key(month))
             });
-            view.toast(ctx, result.map(|n| format!("{n} anggaran disalin.")));
+            view.toast(
+                ctx,
+                result.map(|n| tf(Key::ToastBudgetsCopied, &[("count", &n)])),
+            );
         }
         Action::NewGoal => view.open(Dialog::Goal(GoalForm {
             id: None,
             name: String::new(),
             target: String::new(),
             saved: String::new(),
+            currency: data.settings.main_currency,
             icon: "target".into(),
             color: icons::COLORS[0],
         })),
@@ -525,8 +659,9 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                 view.open(Dialog::Goal(GoalForm {
                     id: Some(g.id.clone()),
                     name: g.name.clone(),
-                    target: group_thousands(g.target.unsigned_abs()),
-                    saved: group_thousands(g.saved.unsigned_abs()),
+                    target: plain_amount(g.target, g.currency),
+                    saved: plain_amount(g.saved, g.currency),
+                    currency: g.currency,
                     icon: g.icon.clone(),
                     color: g.color,
                 }));
@@ -539,15 +674,26 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
         })),
         Action::DeleteGoal(id) => {
             if let Some(g) = data.goals.iter().find(|g| g.id == id) {
-                let message = format!("Hapus target \"{}\" beserta catatan dananya?", g.name);
-                view.open(confirm("Hapus target", message, "Hapus", Confirmed::DeleteGoal(id)));
+                let message = tf(Key::DeleteGoalMessage, &[("name", &g.name)]);
+                view.open(confirm(
+                    t(Key::DeleteGoalTitle),
+                    message,
+                    t(Key::Delete),
+                    Confirmed::DeleteGoal(id),
+                ));
             }
+        }
+        Action::RefreshRates => {
+            session
+                .sync
+                .start(ctx, &mut session.rates, true, Utc::now());
         }
         Action::ExportCsv { ids, file_name } => export_csv(ctx, session, view, &ids, &file_name),
         Action::Backup => backup(ctx, session, view),
         Action::Restore => pick_restore(ctx, view),
         Action::OpenDataFolder => {
-            let result = open_in_explorer(session.storage.dir()).map(|()| "Folder data dibuka.".into());
+            let result =
+                open_in_explorer(session.storage.dir()).map(|()| t(Key::ToastFolderOpened).into());
             view.toast(ctx, result);
         }
         Action::ChangeSettings(settings) => {
@@ -557,12 +703,10 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
             ctx.request_repaint();
         }
         Action::Reset => view.open(Dialog::Confirm(Confirm {
-            title: "Reset semua data".into(),
-            message: "Semua transaksi, anggaran, target, dan kategori buatan akan dihapus. \
-                      Salinan pengaman disimpan otomatis di folder backups."
-                .into(),
-            button: "Reset sekarang",
-            type_to_confirm: Some("HAPUS"),
+            title: t(Key::ResetTitle).into(),
+            message: t(Key::ResetMessage).into(),
+            button: t(Key::ResetButton),
+            type_to_confirm: Some(t(Key::ResetWord)),
             typed: String::new(),
             action: Confirmed::Reset,
         })),
@@ -578,21 +722,26 @@ fn dialog(ctx: &Context, session: &mut Session, view: &mut View) {
         Outcome::Close => view.dialog_error = None,
         Outcome::Submit(submit) => {
             let result: Result<&str, String> = match submit {
-                Submit::Transaction(t) => session
-                    .commit(|d| ledger::upsert_transaction(d, t))
-                    .map(|()| "Transaksi disimpan."),
+                Submit::Transaction(tx) => session
+                    .commit(|d| ledger::upsert_transaction(d, tx))
+                    .map(|()| t(Key::ToastTxSaved)),
                 Submit::Category(c) => session
                     .commit(|d| ledger::upsert_category(d, c))
-                    .map(|()| "Kategori disimpan."),
-                Submit::Budget { month, category_id, limit } => session
-                    .commit(|d| ledger::set_budget(d, &month, &category_id, limit))
-                    .map(|()| "Anggaran disimpan."),
+                    .map(|()| t(Key::ToastCatSaved)),
+                Submit::Budget {
+                    month,
+                    category_id,
+                    limit,
+                    currency,
+                } => session
+                    .commit(|d| ledger::set_budget(d, &month, &category_id, limit, currency))
+                    .map(|()| t(Key::ToastBudgetSaved)),
                 Submit::Goal(g) => session
                     .commit(|d| ledger::upsert_goal(d, g))
-                    .map(|()| "Target disimpan."),
+                    .map(|()| t(Key::ToastGoalSaved)),
                 Submit::Contribution { goal_id, delta } => session
                     .commit(|d| ledger::contribute(d, &goal_id, delta))
-                    .map(|()| "Tabungan diperbarui."),
+                    .map(|()| t(Key::ToastSavingsUpdated)),
                 Submit::Confirmed => {
                     if let Dialog::Confirm(c) = current {
                         apply_confirmed(ctx, session, view, c.action);
@@ -632,22 +781,25 @@ fn apply_confirmed(ctx: &Context, session: &mut Session, view: &mut View, action
     let result: Result<String, String> = match action {
         Confirmed::DeleteTransaction(id) => session
             .commit(|d| ledger::delete_transaction(d, &id))
-            .map(|()| "Transaksi dihapus.".into()),
+            .map(|()| t(Key::ToastTxDeleted).into()),
         Confirmed::DeleteCategory(id) => session
             .commit(|d| ledger::delete_category(d, &id))
-            .map(|()| "Kategori dihapus.".into()),
+            .map(|()| t(Key::ToastCatDeleted).into()),
         Confirmed::DeleteBudget { month, category_id } => session
             .commit(|d| ledger::delete_budget(d, &month, &category_id))
-            .map(|()| "Anggaran dihapus.".into()),
+            .map(|()| t(Key::ToastBudgetDeleted).into()),
         Confirmed::DeleteGoal(id) => session
             .commit(|d| ledger::delete_goal(d, &id))
-            .map(|()| "Target dihapus.".into()),
+            .map(|()| t(Key::ToastGoalDeleted).into()),
         Confirmed::Restore(data) => replace_data(session, view, *data, "sebelum-restore")
-            .map(|p| format!("Restore berhasil. Data lama: {}", p.display())),
+            .map(|p| tf(Key::ToastRestoreDone, &[("path", &p.display())])),
         Confirmed::Reset => {
-            let fresh = AppData { settings: session.data.settings.clone(), ..AppData::default() };
+            let fresh = AppData {
+                settings: session.data.settings.clone(),
+                ..AppData::default()
+            };
             replace_data(session, view, fresh, "sebelum-reset")
-                .map(|p| format!("Data direset. Salinan lama: {}", p.display()))
+                .map(|p| tf(Key::ToastResetDone, &[("path", &p.display())]))
         }
     };
     view.dialog_error = None;
@@ -672,13 +824,7 @@ fn replace_data(
     Ok(copy)
 }
 
-fn export_csv(
-    ctx: &Context,
-    session: &Session,
-    view: &mut View,
-    ids: &[String],
-    file_name: &str,
-) {
+fn export_csv(ctx: &Context, session: &Session, view: &mut View, ids: &[String], file_name: &str) {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("CSV", &["csv"])
         .set_file_name(file_name)
@@ -692,44 +838,63 @@ fn export_csv(
         .iter()
         .map(|t| (t.id.as_str(), t))
         .collect();
-    let list: Vec<_> = ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect();
-    let result = export::export_csv(&path, &session.data, &list)
-        .map(|()| format!("{} transaksi diekspor ke {}", list.len(), path.display()));
+    let list: Vec<_> = ids
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .collect();
+    let result = export::export_csv(&path, &session.data, &list).map(|()| {
+        tf(
+            Key::ToastCsvExported,
+            &[("count", &list.len()), ("path", &path.display())],
+        )
+    });
     view.toast(ctx, result);
 }
 
 fn backup(ctx: &Context, session: &Session, view: &mut View) {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("JSON", &["json"])
-        .set_file_name(format!("duitku-backup-{}.json", view.today.format("%Y%m%d")))
+        .set_file_name(format!(
+            "duitku-backup-{}.json",
+            view.today.format("%Y%m%d")
+        ))
         .save_file()
     else {
         return;
     };
     let result = if path == session.storage.data_path() {
-        Err("Pilih lokasi lain; itu adalah file data utama.".to_owned())
+        Err(t(Key::ErrBackupSameFile).to_owned())
     } else {
         export::export_backup(&path, &session.data)
-            .map(|()| format!("Backup disimpan di {}", path.display()))
+            .map(|()| tf(Key::ToastBackupSaved, &[("path", &path.display())]))
     };
     view.toast(ctx, result);
 }
 
 fn pick_restore(ctx: &Context, view: &mut View) {
-    let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("JSON", &["json"])
+        .pick_file()
+    else {
         return;
     };
     match json::read_data(&path) {
         Ok(data) => {
-            let message = format!(
-                "File berisi {} transaksi, {} kategori, {} anggaran, dan {} target.\n\
-                 Data saat ini akan DIGANTI. Salinan pengaman dibuat otomatis.",
-                data.transactions.len(),
-                data.categories.len(),
-                data.budgets.len(),
-                data.goals.len()
+            let message = tf(
+                Key::RestoreMessage,
+                &[
+                    ("transactions", &data.transactions.len()),
+                    ("categories", &data.categories.len()),
+                    ("budgets", &data.budgets.len()),
+                    ("goals", &data.goals.len()),
+                ],
             );
-            view.open(confirm("Restore data", message, "Ganti data", Confirmed::Restore(Box::new(data))));
+            view.open(confirm(
+                t(Key::RestoreTitle),
+                message,
+                t(Key::RestoreButton),
+                Confirmed::Restore(Box::new(data)),
+            ));
         }
         Err(e) => view.toast(ctx, Err(e.to_string())),
     }
@@ -747,7 +912,7 @@ fn open_in_explorer(dir: &std::path::Path) -> Result<(), String> {
         .arg(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Tidak bisa membuka folder: {e}"))
+        .map_err(|e| tf(Key::ErrOpenFolder, &[("error", &e)]))
 }
 
 fn show_toast(ctx: &Context, view: &mut View) {
@@ -766,19 +931,21 @@ fn show_toast(ctx: &Context, view: &mut View) {
         .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0))
         .show(ctx, |ui| {
             let p = theme::palette(ui);
-            egui::Frame::popup(ui.style()).inner_margin(12.0).show(ui, |ui| {
-                ui.set_max_width(380.0);
-                ui.horizontal(|ui| {
-                    let (icon, color) = if toast.error {
-                        (ph::WARNING, p.expense)
-                    } else {
-                        (ph::CHECK_CIRCLE, p.income)
-                    };
-                    ui.label(RichText::new(icon).size(18.0).color(color));
-                    ui.add(egui::Label::new(&toast.text).wrap());
-                    close = widgets::icon_button(ui, ph::X, "Tutup").clicked();
+            egui::Frame::popup(ui.style())
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.set_max_width(380.0);
+                    ui.horizontal(|ui| {
+                        let (icon, color) = if toast.error {
+                            (ph::WARNING, p.expense)
+                        } else {
+                            (ph::CHECK_CIRCLE, p.income)
+                        };
+                        ui.label(RichText::new(icon).size(18.0).color(color));
+                        ui.add(egui::Label::new(&toast.text).wrap());
+                        close = widgets::icon_button(ui, ph::X, t(Key::Close)).clicked();
+                    });
                 });
-            });
         });
     if close {
         view.toast = None;

@@ -4,13 +4,21 @@ use egui::{pos2, vec2, Color32, FontId, RichText, Sense, Stroke, Ui};
 use egui_plot::{Bar, BarChart, GridMark, Plot};
 
 use super::theme;
+use crate::i18n::{t, Key};
 use crate::models::Settings;
 use crate::services::reports::TrendPoint;
-use crate::utils::formatting::{money, money_short};
+use crate::utils::formatting::{money, money_short_in};
 
 /// Batang pemasukan dan pengeluaran berdampingan.
-pub fn income_expense(ui: &mut Ui, id: &str, points: &[TrendPoint], settings: &Settings, height: f32) {
+pub fn income_expense(
+    ui: &mut Ui,
+    id: &str,
+    points: &[TrendPoint],
+    settings: &Settings,
+    height: f32,
+) {
     let p = theme::palette(ui);
+    let currency = settings.main_currency;
     let series = |name: &str, offset: f64, color: Color32, pick: fn(&TrendPoint) -> i64| {
         let bars = points
             .iter()
@@ -19,7 +27,11 @@ pub fn income_expense(ui: &mut Ui, id: &str, points: &[TrendPoint], settings: &S
                 let value = pick(point);
                 Bar::new(i as f64 + offset, value as f64)
                     .width(0.36)
-                    .name(format!("{} · {name}\n{}", point.label, money(value, settings)))
+                    .name(format!(
+                        "{} · {name}\n{}",
+                        point.label,
+                        money(value, settings)
+                    ))
                     .fill(color)
                     .stroke(Stroke::NONE)
             })
@@ -29,8 +41,8 @@ pub fn income_expense(ui: &mut Ui, id: &str, points: &[TrendPoint], settings: &S
             .color(color)
             .element_formatter(Box::new(|bar, _| bar.name.clone()))
     };
-    let income = series("Pemasukan", -0.19, p.income, |t| t.totals.income);
-    let expense = series("Pengeluaran", 0.19, p.expense, |t| t.totals.expense);
+    let income = series(t(Key::Income), -0.19, p.income, |t| t.totals.income);
+    let expense = series(t(Key::Expense), 0.19, p.expense, |t| t.totals.expense);
 
     let labels: Vec<String> = points.iter().map(|t| t.label.clone()).collect();
     let count = labels.len();
@@ -45,7 +57,7 @@ pub fn income_expense(ui: &mut Ui, id: &str, points: &[TrendPoint], settings: &S
         .unwrap_or(0);
 
     ui.horizontal(|ui| {
-        for (name, color) in [("Pemasukan", p.income), ("Pengeluaran", p.expense)] {
+        for (name, color) in [(t(Key::Income), p.income), (t(Key::Expense), p.expense)] {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 5.0, color);
             ui.label(RichText::new(name).small().color(p.muted));
@@ -71,17 +83,23 @@ pub fn income_expense(ui: &mut Ui, id: &str, points: &[TrendPoint], settings: &S
         .x_grid_spacer(move |_| {
             (0..count)
                 .step_by(every)
-                .map(|i| GridMark { value: i as f64, step_size: 1.0 })
+                .map(|i| GridMark {
+                    value: i as f64,
+                    step_size: 1.0,
+                })
                 .collect()
         })
         .x_axis_formatter(move |mark, _| {
-            labels.get(mark.value.round() as usize).cloned().unwrap_or_default()
+            labels
+                .get(mark.value.round() as usize)
+                .cloned()
+                .unwrap_or_default()
         })
         .y_axis_formatter(|mark, _| {
             if mark.value < 0.0 {
                 String::new()
             } else {
-                money_short(mark.value)
+                money_short_in(mark.value, currency)
             }
         })
         .show(ui, |plot| {
@@ -141,14 +159,17 @@ fn ring(ui: &mut Ui, slices: &[Slice], total: i64, settings: &Settings) {
     painter.text(
         center - vec2(0.0, 10.0),
         egui::Align2::CENTER_CENTER,
-        "Total",
+        t(Key::Total),
         FontId::proportional(12.0),
         p.muted,
     );
     let text = format!(
         "{}{}",
-        if settings.currency_style == crate::models::CurrencyStyle::Code { "IDR " } else { "Rp" },
-        money_short(total as f64)
+        match settings.currency_style {
+            crate::models::CurrencyStyle::Code => format!("{} ", settings.main_currency.code()),
+            _ => settings.main_currency.symbol().to_owned(),
+        },
+        money_short_in(total as f64, settings.main_currency)
     );
     painter.text(
         center + vec2(0.0, 9.0),

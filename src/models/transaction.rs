@@ -1,6 +1,10 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::currency::Currency;
+
+use crate::i18n::{t, Key};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TxKind {
     Income,
@@ -10,8 +14,8 @@ pub enum TxKind {
 impl TxKind {
     pub fn label(self) -> &'static str {
         match self {
-            TxKind::Income => "Pemasukan",
-            TxKind::Expense => "Pengeluaran",
+            TxKind::Income => t(Key::Income),
+            TxKind::Expense => t(Key::Expense),
         }
     }
 }
@@ -41,13 +45,13 @@ impl PaymentMethod {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cash => "Tunai",
-            Self::BankTransfer => "Transfer Bank",
-            Self::DebitCard => "Kartu Debit",
-            Self::CreditCard => "Kartu Kredit",
-            Self::EWallet => "E-Wallet",
-            Self::Qris => "QRIS",
-            Self::Other => "Lainnya",
+            Self::Cash => t(Key::PayCash),
+            Self::BankTransfer => t(Key::PayBank),
+            Self::DebitCard => t(Key::PayDebit),
+            Self::CreditCard => t(Key::PayCredit),
+            Self::EWallet => t(Key::PayEWallet),
+            Self::Qris => t(Key::PayQris),
+            Self::Other => t(Key::Other),
         }
     }
 }
@@ -56,7 +60,11 @@ impl PaymentMethod {
 pub struct Transaction {
     pub id: String,
     pub name: String,
+    /// Satuan terkecil `currency` (IDR: rupiah, USD: sen). Tidak pernah diubah oleh konversi.
     pub amount: i64,
+    /// File lama tanpa field ini dibaca sebagai IDR.
+    #[serde(default)]
+    pub currency: Currency,
     pub kind: TxKind,
     pub category_id: String,
     pub date: NaiveDate,
