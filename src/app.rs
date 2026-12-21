@@ -2,10 +2,15 @@
 
 use std::path::PathBuf;
 
-use chrono::{Local, NaiveDate};
+use std::sync::Arc;
+
+use chrono::{Local, NaiveDate, Utc};
 use egui::{Align, Align2, Color32, Context, FontId, Id, Layout, RichText, Sense, Ui};
 use egui_phosphor::regular as ph;
 
+use crate::currency::fetch::HttpSource;
+use crate::currency::sync::RateSync;
+use crate::currency::RatesState;
 use crate::i18n::{self, t, tf, Key};
 use crate::models::{AppData, TxKind};
 use crate::services::ledger::{self, find_category};
@@ -17,7 +22,7 @@ use crate::ui::dialogs::{
 use crate::ui::reports::ReportsState;
 use crate::ui::transactions::TransactionsState;
 use crate::ui::{self, icons, theme, widgets, Action, Page, PageContext};
-use crate::utils::formatting::{group_thousands, money, month_name};
+use crate::utils::formatting::{money_in, month_name, plain_amount};
 
 enum Mode {
     /// Folder data tidak bisa dipakai (mis. aplikasi sudah terbuka).
@@ -32,9 +37,23 @@ struct Session {
     data: AppData,
     /// Terisi bila penyimpanan terakhir gagal.
     save_error: Option<String>,
+    /// Kurs tersimpan dan status pembaruan terakhir.
+    rates: RatesState,
+    sync: RateSync,
 }
 
 impl Session {
+    fn new(storage: Storage, data: AppData) -> Self {
+        let rates = RatesState::new(storage.load_rates());
+        Self {
+            storage,
+            data,
+            save_error: None,
+            rates,
+            sync: RateSync::new(Arc::new(HttpSource::from_env())),
+        }
+    }
+
     fn save(&mut self) {
         self.save_error = self.storage.save(&self.data).err();
     }
@@ -109,11 +128,7 @@ fn start() -> Mode {
         Err(e) => return Mode::Fatal(e),
     };
     match storage.load() {
-        Ok(data) => Mode::Ready(Box::new(Session {
-            storage,
-            data,
-            save_error: None,
-        })),
+        Ok(data) => Mode::Ready(Box::new(Session::new(storage, data))),
         Err(e) => Mode::Recovery(storage, e.to_string()),
     }
 }
@@ -276,11 +291,7 @@ impl DuitKuApp {
                 else {
                     return;
                 };
-                self.mode = Mode::Ready(Box::new(Session {
-                    storage,
-                    data,
-                    save_error: None,
-                }));
+                self.mode = Mode::Ready(Box::new(Session::new(storage, data)));
                 self.view.apply_theme = true;
                 self.view.toast(ctx, Ok(t(Key::ToastDataRecovered).into()));
             }
@@ -291,7 +302,37 @@ impl DuitKuApp {
 
 // ---------- Layar utama ----------
 
+/// Ambil hasil pembaruan kurs yang selesai, dan mulai pembaruan otomatis bila sudah waktunya.
+fn rates_tick(ctx: &Context, session: &mut Session, view: &mut View) {
+    if let Some(result) = session.sync.poll(&mut session.rates) {
+        let manual = std::mem::take(&mut session.sync.manual);
+        match result {
+            Ok(()) => {
+                let saved = match &session.rates.table {
+                    Some(table) => session.storage.save_rates(table),
+                    None => Ok(()),
+                };
+                match saved {
+                    Err(e) => view.toast(ctx, Err(e)),
+                    Ok(()) if manual => view.toast(ctx, Ok(t(Key::RatesUpdated).into())),
+                    Ok(()) => {}
+                }
+            }
+            Err(e) if manual => view.toast(ctx, Err(ui::rate_failure_text(&e).into())),
+            Err(_) => {}
+        }
+    }
+    let now = Utc::now();
+    if session
+        .sync
+        .due(session.data.settings.auto_update_rates, &session.rates, now)
+    {
+        session.sync.start(ctx, &mut session.rates, false, now);
+    }
+}
+
 fn run(ctx: &Context, session: &mut Session, view: &mut View) {
+    rates_tick(ctx, session, view);
     let modal_open = view.dialog.is_some();
     if !modal_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
         let form = TxForm::new(&session.data, TxKind::Expense, view.today);
@@ -337,6 +378,7 @@ fn run(ctx: &Context, session: &mut Session, view: &mut View) {
             data: &session.data,
             today: view.today,
             data_path: &data_path,
+            rates: &session.rates,
             actions: Vec::new(),
         };
         if view.page == Page::Transactions {
@@ -499,7 +541,7 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                     Key::DeleteTxMessage,
                     &[
                         ("name", &tx.name),
-                        ("amount", &money(tx.amount, &data.settings)),
+                        ("amount", &money_in(tx.amount, tx.currency, &data.settings)),
                     ],
                 );
                 view.open(confirm(
@@ -541,15 +583,16 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
         }
         Action::EditBudget { month, category_id } => {
             let key = ledger::month_key(month);
-            let limit = category_id
-                .as_ref()
-                .and_then(|id| {
-                    data.budgets
-                        .iter()
-                        .find(|b| b.month == key && &b.category_id == id)
-                })
-                .map(|b| group_thousands(b.limit.unsigned_abs()))
+            let existing = category_id.as_ref().and_then(|id| {
+                data.budgets
+                    .iter()
+                    .find(|b| b.month == key && &b.category_id == id)
+            });
+            let limit = existing
+                .map(|b| plain_amount(b.limit, b.currency))
                 .unwrap_or_default();
+            // Anggaran baru memakai mata uang utama; yang sudah ada tetap pada mata uangnya.
+            let currency = existing.map_or(data.settings.main_currency, |b| b.currency);
             let editing = category_id.is_some();
             // Untuk anggaran baru, pilih kategori yang belum punya anggaran.
             let category_id = category_id.unwrap_or_else(|| {
@@ -570,6 +613,7 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                 month,
                 category_id,
                 limit,
+                currency,
                 editing,
             }));
         }
@@ -606,6 +650,7 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
             name: String::new(),
             target: String::new(),
             saved: String::new(),
+            currency: data.settings.main_currency,
             icon: "target".into(),
             color: icons::COLORS[0],
         })),
@@ -614,8 +659,9 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                 view.open(Dialog::Goal(GoalForm {
                     id: Some(g.id.clone()),
                     name: g.name.clone(),
-                    target: group_thousands(g.target.unsigned_abs()),
-                    saved: group_thousands(g.saved.unsigned_abs()),
+                    target: plain_amount(g.target, g.currency),
+                    saved: plain_amount(g.saved, g.currency),
+                    currency: g.currency,
                     icon: g.icon.clone(),
                     color: g.color,
                 }));
@@ -636,6 +682,11 @@ fn handle(ctx: &Context, session: &mut Session, view: &mut View, action: Action)
                     Confirmed::DeleteGoal(id),
                 ));
             }
+        }
+        Action::RefreshRates => {
+            session
+                .sync
+                .start(ctx, &mut session.rates, true, Utc::now());
         }
         Action::ExportCsv { ids, file_name } => export_csv(ctx, session, view, &ids, &file_name),
         Action::Backup => backup(ctx, session, view),
@@ -681,8 +732,9 @@ fn dialog(ctx: &Context, session: &mut Session, view: &mut View) {
                     month,
                     category_id,
                     limit,
+                    currency,
                 } => session
-                    .commit(|d| ledger::set_budget(d, &month, &category_id, limit))
+                    .commit(|d| ledger::set_budget(d, &month, &category_id, limit, currency))
                     .map(|()| t(Key::ToastBudgetSaved)),
                 Submit::Goal(g) => session
                     .commit(|d| ledger::upsert_goal(d, g))

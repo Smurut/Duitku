@@ -1,4 +1,4 @@
-//! DuitKu: pengelola keuangan pribadi offline.
+//! DuitKu: pengelola keuangan pribadi (data lokal; internet hanya untuk kurs, opsional).
 //!
 //! - `i18n`     : bahasa dan seluruh teks UI
 //! - `models`   : bentuk data yang disimpan
@@ -7,6 +7,7 @@
 //! - `ui`       : tampilan egui
 
 pub mod app;
+pub mod currency;
 pub mod i18n;
 pub mod models;
 pub mod services;

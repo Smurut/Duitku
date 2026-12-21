@@ -5,6 +5,7 @@ use egui::{Align, FontId, Layout, RichText, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{theme, widgets, Action, PageContext};
+use crate::currency::Bag;
 use crate::i18n::{t, tf, Key};
 use crate::services::ledger::find_category;
 use crate::services::reports::{self, BudgetLevel, BudgetStatus, Period};
@@ -32,7 +33,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, month: &mut NaiveDate) {
         *month = Period::Monthly.shift(*month, step);
     }
 
-    let list = reports::budget_statuses(cx.data, *month);
+    let list = reports::budget_statuses(cx.data, *month, &cx.conv());
     if list.is_empty() {
         widgets::card(ui, |ui| {
             widgets::empty_state(
@@ -45,8 +46,15 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, month: &mut NaiveDate) {
         return;
     }
 
-    let limit = list.iter().fold(0i64, |a, b| a.saturating_add(b.limit));
-    let spent = list.iter().fold(0i64, |a, b| a.saturating_add(b.spent));
+    // Total semua anggaran dalam mata uang utama (jumlahkan per mata uang, konversi sekali).
+    let (mut limit_bag, mut spent_bag) = (Bag::default(), Bag::default());
+    for b in &list {
+        limit_bag.add(b.currency, b.limit);
+        spent_bag.add(b.currency, b.spent);
+    }
+    let conv = cx.conv();
+    let limit = conv.total_main(&limit_bag).0;
+    let spent = conv.total_main(&spent_bag).0;
     widgets::card(ui, |ui| {
         widgets::card_title(ui, t(Key::BudTotal));
         let level = reports::budget_level(spent, limit, cx.data.settings.budget_warning_percent);
@@ -114,18 +122,24 @@ fn budget_card(ui: &mut Ui, cx: &mut PageContext, b: &BudgetStatus, month: Naive
             ui,
             tf(
                 Key::BudSpentSlash,
-                &[("spent", &cx.money(b.spent)), ("limit", &cx.money(b.limit))],
+                &[
+                    ("spent", &cx.money_in(b.spent, b.currency)),
+                    ("limit", &cx.money_in(b.limit, b.currency)),
+                ],
             ),
         );
         if b.remaining() >= 0 {
             ui.label(tf(
                 Key::BudRemaining,
-                &[("amount", &cx.money(b.remaining()))],
+                &[("amount", &cx.money_in(b.remaining(), b.currency))],
             ));
         } else {
             ui.colored_label(
                 color,
-                tf(Key::BudOverBy, &[("amount", &cx.money(-b.remaining()))]),
+                tf(
+                    Key::BudOverBy,
+                    &[("amount", &cx.money_in(-b.remaining(), b.currency))],
+                ),
             );
         }
     });

@@ -5,6 +5,7 @@ use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{icons, theme, widgets, Action, PageContext};
+use crate::currency::Bag;
 use crate::i18n::{t, tf, Key};
 use crate::models::{Transaction, TxKind};
 use crate::services::ledger::find_category;
@@ -37,17 +38,20 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut TransactionsState) {
     state.filter.from = state.use_from.then_some(state.from).flatten();
     state.filter.to = state.use_to.then_some(state.to).flatten();
 
-    let list = reports::query(&cx.data.transactions, &state.filter);
+    let list = reports::query(&cx.data.transactions, &state.filter, &cx.conv());
     let range_error = matches!((state.filter.from, state.filter.to), (Some(a), Some(b)) if a > b);
 
     ui.horizontal_wrapped(|ui| {
-        let (mut income, mut expense) = (0i64, 0i64);
+        let (mut income_bag, mut expense_bag) = (Bag::default(), Bag::default());
         for t in &list {
             match t.kind {
-                TxKind::Income => income = income.saturating_add(t.amount),
-                TxKind::Expense => expense = expense.saturating_add(t.amount),
+                TxKind::Income => income_bag.add(t.currency, t.amount),
+                TxKind::Expense => expense_bag.add(t.currency, t.amount),
             }
         }
+        let conv = cx.conv();
+        let income = conv.total_main(&income_bag).0;
+        let expense = conv.total_main(&expense_bag).0;
         widgets::muted(
             ui,
             tf(
@@ -307,7 +311,8 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, tx: &Transaction, editable: bool) 
         TxKind::Income => ("+", p.income),
         TxKind::Expense => ("-", p.expense),
     };
-    let amount = format!("{sign}{}", cx.money(tx.amount));
+    let (shown, hint) = cx.money_with_hint(tx.amount, tx.currency);
+    let amount = format!("{sign}{shown}");
     let mut size = 14.5;
     while size > 9.0
         && ui.fonts(|f| {
@@ -330,6 +335,11 @@ pub fn row(ui: &mut Ui, cx: &mut PageContext, tx: &Transaction, editable: bool) 
         amount_color,
     );
 
+    // Transaksi dalam mata uang lain: perkiraan di mata uang utama muncul saat disorot.
+    let response = match hint {
+        Some(hint) => response.on_hover_text(hint),
+        None => response,
+    };
     let mut handled = false;
     if editable {
         let area = Rect::from_min_size(

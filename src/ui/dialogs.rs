@@ -4,10 +4,11 @@ use chrono::NaiveDate;
 use egui::{Align, Context, Id, Layout, Order, RichText, Sense, Ui};
 
 use super::{icons, theme, widgets};
+use crate::currency::Currency;
 use crate::i18n::{t, tf, Key};
 use crate::models::{AppData, Category, PaymentMethod, SavingsGoal, Transaction, TxKind};
 use crate::services::ledger::{self, find_category};
-use crate::utils::formatting::{date_long, money, month_name, parse_amount};
+use crate::utils::formatting::{date_long, money_in, month_name, parse_amount, plain_amount};
 
 pub struct TxForm {
     /// None = transaksi baru.
@@ -15,6 +16,7 @@ pub struct TxForm {
     pub kind: TxKind,
     pub name: String,
     pub amount: String,
+    pub currency: Currency,
     pub category_id: String,
     pub date: NaiveDate,
     pub method: PaymentMethod,
@@ -29,6 +31,7 @@ impl TxForm {
             kind,
             name: String::new(),
             amount: String::new(),
+            currency: data.settings.main_currency,
             category_id: first_category(data, kind),
             date: today,
             method: PaymentMethod::default(),
@@ -42,7 +45,8 @@ impl TxForm {
             id: Some(t.id.clone()),
             kind: t.kind,
             name: t.name.clone(),
-            amount: crate::utils::formatting::group_thousands(t.amount.unsigned_abs()),
+            amount: plain_amount(t.amount, t.currency),
+            currency: t.currency,
             category_id: t.category_id.clone(),
             date: t.date,
             method: t.method,
@@ -58,7 +62,8 @@ impl TxForm {
         Ok(Transaction {
             id: self.id.clone().unwrap_or_else(ledger::new_id),
             name: self.name.clone(),
-            amount: parse_amount(&self.amount)?,
+            amount: parse_amount(&self.amount, self.currency)?,
+            currency: self.currency,
             kind: self.kind,
             category_id: self.category_id.clone(),
             date: self.date,
@@ -89,6 +94,8 @@ pub struct BudgetForm {
     pub month: NaiveDate,
     pub category_id: String,
     pub limit: String,
+    /// Mata uang anggaran; dikunci setelah anggaran dibuat.
+    pub currency: Currency,
     pub editing: bool,
 }
 
@@ -97,6 +104,8 @@ pub struct GoalForm {
     pub name: String,
     pub target: String,
     pub saved: String,
+    /// Mata uang target; dikunci setelah target dibuat.
+    pub currency: Currency,
     pub icon: String,
     pub color: [u8; 3],
 }
@@ -145,6 +154,7 @@ pub enum Submit {
         month: String,
         category_id: String,
         limit: i64,
+        currency: Currency,
     },
     Goal(SavingsGoal),
     Contribution {
@@ -240,12 +250,48 @@ fn text_input(ui: &mut Ui, value: &mut String, hint: &str, limit: usize) -> egui
     )
 }
 
-fn amount_input(ui: &mut Ui, value: &mut String, data: &AppData) {
-    text_input(ui, value, t(Key::FieldAmountHint), 30);
+/// Label kolom nominal dengan kode mata uangnya: "Nominal * (USD)".
+fn amount_label(label: &str, currency: Currency) -> String {
+    format!("{label} ({})", currency.code())
+}
+
+/// Pilihan mata uang. `locked` = ditampilkan saja (dikunci setelah dibuat).
+fn currency_picker(ui: &mut Ui, id: &str, value: &mut Currency, locked: bool) {
+    field(ui, t(Key::FldCurrency));
+    ui.add_enabled_ui(!locked, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(value.label())
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for c in Currency::ALL {
+                    ui.selectable_value(value, c, c.label());
+                }
+            });
+    });
+    if locked {
+        widgets::muted(ui, t(Key::CurLocked));
+    }
+}
+
+fn amount_input(ui: &mut Ui, value: &mut String, currency: Currency, data: &AppData) {
+    let example = plain_amount(
+        if currency.decimals() > 0 {
+            2_550
+        } else {
+            150_000
+        },
+        currency,
+    );
+    text_input(
+        ui,
+        value,
+        &tf(Key::FieldAmountHint, &[("example", &example)]),
+        30,
+    );
     // Pratinjau langsung agar jumlah nol tidak salah ketik.
     if !value.trim().is_empty() {
-        match parse_amount(value) {
-            Ok(v) => widgets::muted(ui, money(v, &data.settings)),
+        match parse_amount(value, currency) {
+            Ok(v) => widgets::muted(ui, money_in(v, currency, &data.settings)),
             Err(e) => ui.colored_label(theme::palette(ui).expense, e),
         };
     }
@@ -334,8 +380,9 @@ fn transaction_form(
     });
     field(ui, t(Key::FieldTxName));
     text_input(ui, &mut f.name, t(Key::FieldTxNameHint), ledger::MAX_NAME);
-    field(ui, t(Key::FieldAmountRp));
-    amount_input(ui, &mut f.amount, data);
+    currency_picker(ui, "form_currency", &mut f.currency, false);
+    field(ui, &amount_label(t(Key::FieldAmountReq), f.currency));
+    amount_input(ui, &mut f.amount, f.currency, data);
 
     ui.columns(2, |cols| {
         field(&mut cols[0], t(Key::FieldCategory));
@@ -396,7 +443,7 @@ fn detail(ui: &mut Ui, id: &str, data: &AppData) -> Outcome {
     } else {
         p.expense
     };
-    widgets::big_number(ui, &money(tx.amount, &data.settings), color);
+    widgets::big_number(ui, &money_in(tx.amount, tx.currency, &data.settings), color);
     let date = date_long(tx.date);
     for (label, value) in [
         (t(Key::DetailName), tx.name.as_str()),
@@ -488,22 +535,27 @@ fn budget_form(
             });
     });
     let month = ledger::month_key(f.month);
-    if !f.editing
-        && data
-            .budgets
-            .iter()
-            .any(|b| b.month == month && b.category_id == f.category_id)
-    {
+    let existing = data
+        .budgets
+        .iter()
+        .find(|b| b.month == month && b.category_id == f.category_id);
+    if !f.editing && existing.is_some() {
         widgets::muted(ui, t(Key::BudFormExisting));
     }
-    field(ui, t(Key::FieldBudgetLimit));
-    amount_input(ui, &mut f.limit, data);
+    // Anggaran yang sudah ada tetap memakai mata uangnya.
+    if let Some(b) = existing {
+        f.currency = b.currency;
+    }
+    currency_picker(ui, "budget_currency", &mut f.currency, existing.is_some());
+    field(ui, &amount_label(t(Key::FieldBudgetLimit), f.currency));
+    amount_input(ui, &mut f.limit, f.currency, data);
     let (save, cancel) = buttons(ui, error, t(Key::Save));
     finish(save, cancel, error, || {
         Ok(Submit::Budget {
             month,
             category_id: f.category_id.clone(),
-            limit: parse_amount(&f.limit)?,
+            limit: parse_amount(&f.limit, f.currency)?,
+            currency: f.currency,
         })
     })
 }
@@ -519,10 +571,15 @@ fn goal_form(ui: &mut Ui, f: &mut GoalForm, data: &AppData, error: &mut Option<S
     );
     field(ui, t(Key::FieldGoalName));
     text_input(ui, &mut f.name, t(Key::FieldGoalNameHint), ledger::MAX_NAME);
-    field(ui, t(Key::FieldGoalTarget));
-    ui.push_id("target", |ui| amount_input(ui, &mut f.target, data));
-    field(ui, t(Key::FieldGoalSaved));
-    ui.push_id("saved", |ui| amount_input(ui, &mut f.saved, data));
+    currency_picker(ui, "goal_currency", &mut f.currency, f.id.is_some());
+    field(ui, &amount_label(t(Key::FieldGoalTarget), f.currency));
+    ui.push_id("target", |ui| {
+        amount_input(ui, &mut f.target, f.currency, data)
+    });
+    field(ui, &amount_label(t(Key::FieldGoalSaved), f.currency));
+    ui.push_id("saved", |ui| {
+        amount_input(ui, &mut f.saved, f.currency, data)
+    });
     field(ui, t(Key::FieldIcon));
     widgets::icon_picker(ui, &mut f.icon);
     field(ui, t(Key::FieldColor));
@@ -535,13 +592,14 @@ fn goal_form(ui: &mut Ui, f: &mut GoalForm, data: &AppData, error: &mut Option<S
         let saved = if f.saved.trim().is_empty() {
             0
         } else {
-            parse_amount(&f.saved)?
+            parse_amount(&f.saved, f.currency)?
         };
         Ok(Submit::Goal(SavingsGoal {
             id: f.id.clone().unwrap_or_else(ledger::new_id),
             name: f.name.clone(),
-            target: parse_amount(&f.target)?,
+            target: parse_amount(&f.target, f.currency)?,
             saved,
+            currency: f.currency,
             icon: f.icon.clone(),
             color: f.color,
         }))
@@ -562,18 +620,21 @@ fn contribution_form(
         ui,
         tf(
             Key::ContribSaved,
-            &[("amount", &money(goal.saved, &data.settings))],
+            &[(
+                "amount",
+                &money_in(goal.saved, goal.currency, &data.settings),
+            )],
         ),
     );
     ui.horizontal(|ui| {
         ui.selectable_value(&mut f.withdraw, false, t(Key::ContribAdd));
         ui.selectable_value(&mut f.withdraw, true, t(Key::ContribWithdraw));
     });
-    field(ui, t(Key::FieldContribAmount));
-    amount_input(ui, &mut f.amount, data);
+    field(ui, &amount_label(t(Key::FldAmount), goal.currency));
+    amount_input(ui, &mut f.amount, goal.currency, data);
     let (save, cancel) = buttons(ui, error, t(Key::Save));
     finish(save, cancel, error, || {
-        let amount = parse_amount(&f.amount)?;
+        let amount = parse_amount(&f.amount, goal.currency)?;
         Ok(Submit::Contribution {
             goal_id: f.goal_id.clone(),
             delta: if f.withdraw { -amount } else { amount },

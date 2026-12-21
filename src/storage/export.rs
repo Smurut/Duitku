@@ -5,6 +5,7 @@ use std::path::Path;
 use std::borrow::Cow;
 
 use super::json::{to_json, write_atomic};
+use crate::currency::Currency;
 use crate::i18n::{t, tf, Key};
 use crate::models::{AppData, Transaction};
 use crate::services::ledger::find_category;
@@ -16,6 +17,24 @@ fn safe_cell(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// Nominal asli (dalam mata uang transaksinya) tanpa pemisah ribuan. IDR dan JPY bulat seperti
+/// sebelumnya; mata uang lain memakai dua desimal (koma bila pemisah kolom titik koma).
+fn csv_amount(amount: i64, currency: Currency, semicolon: bool) -> String {
+    let per = currency.minor_per_major();
+    if currency.decimals() == 0 {
+        return amount.to_string();
+    }
+    let point = if semicolon { ',' } else { '.' };
+    let sign = if amount < 0 { "-" } else { "" };
+    let abs = amount.unsigned_abs();
+    let width = currency.decimals() as usize;
+    format!(
+        "{sign}{}{point}{:0width$}",
+        abs / per as u64,
+        abs % per as u64
+    )
 }
 
 pub fn transactions_csv(data: &AppData, txs: &[&Transaction]) -> Result<Vec<u8>, String> {
@@ -41,6 +60,7 @@ pub fn transactions_csv(data: &AppData, txs: &[&Transaction]) -> Result<Vec<u8>,
             t(Key::CsvMethod),
             t(Key::FieldDescription),
             t(Key::DetailNote),
+            t(Key::FldCurrency),
         ])
         .map_err(err)?;
     for tx in txs {
@@ -53,10 +73,11 @@ pub fn transactions_csv(data: &AppData, txs: &[&Transaction]) -> Result<Vec<u8>,
                 tx.kind.label(),
                 &safe_cell(&tx.name),
                 &safe_cell(&category),
-                &tx.amount.to_string(),
+                &csv_amount(tx.amount, tx.currency, data.settings.csv_semicolon),
                 tx.method.label(),
                 &safe_cell(&tx.description),
                 &safe_cell(&tx.note),
+                tx.currency.code(),
             ])
             .map_err(err)?;
     }
@@ -88,6 +109,7 @@ mod tests {
             category_id: "exp-makanan".into(),
             date: chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
             method: PaymentMethod::EWallet,
+            currency: Default::default(),
             description: "baris\nbaru".into(),
             note: String::new(),
         });
@@ -140,7 +162,8 @@ mod tests {
                 "Amount",
                 "Payment Method",
                 "Description",
-                "Note"
+                "Note",
+                "Currency"
             ]
         );
         let row = reader.records().next().unwrap().unwrap();
@@ -175,5 +198,34 @@ mod tests {
         let path = tmp.path().join("backup.json");
         export_backup(&path, &data()).unwrap();
         assert_eq!(read_data(&path).unwrap(), data());
+    }
+
+    #[test]
+    fn csv_keeps_original_amounts_and_names_the_currency() {
+        use crate::currency::Currency;
+        let mut d = data();
+        let mut usd = d.transactions[0].clone();
+        usd.id = "2".into();
+        usd.amount = 123_456;
+        usd.currency = Currency::Usd;
+        let mut jpy = d.transactions[0].clone();
+        jpy.id = "3".into();
+        jpy.amount = 1_500;
+        jpy.currency = Currency::Jpy;
+        d.transactions.extend([usd, jpy]);
+        for (semicolon, delimiter, usd_text) in [(true, b';', "1234,56"), (false, b',', "1234.56")]
+        {
+            d.settings.csv_semicolon = semicolon;
+            let refs: Vec<&Transaction> = d.transactions.iter().collect();
+            let bytes = transactions_csv(&d, &refs).unwrap();
+            let mut reader = csv::ReaderBuilder::new()
+                .delimiter(delimiter)
+                .from_reader(&bytes[3..]);
+            let rows: Vec<csv::StringRecord> = reader.records().map(|r| r.unwrap()).collect();
+            // Baris lama (IDR) tetap bilangan bulat seperti sebelumnya.
+            assert_eq!((&rows[0][5], &rows[0][9]), ("18000", "IDR"));
+            assert_eq!((&rows[1][5], &rows[1][9]), (usd_text, "USD"));
+            assert_eq!((&rows[2][5], &rows[2][9]), ("1500", "JPY"));
+        }
     }
 }

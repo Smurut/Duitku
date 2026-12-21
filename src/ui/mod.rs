@@ -21,7 +21,9 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 
-use crate::i18n::{t, Key};
+use crate::currency::fetch::{FailKind, FetchError};
+use crate::currency::{Converter, Currency, RatesState};
+use crate::i18n::{t, tf, Key};
 
 use crate::models::{AppData, Settings, TxKind};
 
@@ -106,6 +108,8 @@ pub enum Action {
     Restore,
     OpenDataFolder,
     ChangeSettings(Settings),
+    /// Ambil kurs terbaru sekarang (walau pembaruan otomatis dimatikan).
+    RefreshRates,
     Reset,
 }
 
@@ -114,12 +118,42 @@ pub struct PageContext<'a> {
     pub data: &'a AppData,
     pub today: NaiveDate,
     pub data_path: &'a Path,
+    pub rates: &'a RatesState,
     pub actions: Vec<Action>,
 }
 
+/// Teks kegagalan pembaruan kurs untuk pengguna (detail teknis tidak ditampilkan).
+pub fn rate_failure_text(error: &FetchError) -> &'static str {
+    match error.kind {
+        FailKind::Network => t(Key::RatesFailedNetwork),
+        FailKind::BadResponse => t(Key::RatesFailedBad),
+    }
+}
+
 impl PageContext<'_> {
+    /// Konverter ke mata uang utama dengan kurs yang sedang dipakai.
+    pub fn conv(&self) -> Converter<'_> {
+        self.rates.converter(self.data.settings.main_currency)
+    }
+
+    /// Nominal dalam mata uang utama.
     pub fn money(&self, amount: i64) -> String {
         crate::utils::formatting::money(amount, &self.data.settings)
+    }
+
+    /// Nominal dalam mata uang tertentu (transaksi, anggaran, target tabungan).
+    pub fn money_in(&self, amount: i64, currency: Currency) -> String {
+        crate::utils::formatting::money_in(amount, currency, &self.data.settings)
+    }
+
+    /// Nominal asli, ditambah perkiraan dalam mata uang utama bila berbeda dan kurs ada.
+    pub fn money_with_hint(&self, amount: i64, currency: Currency) -> (String, Option<String>) {
+        let main = self.data.settings.main_currency;
+        let hint = (currency != main)
+            .then(|| self.conv().to_main(amount, currency))
+            .flatten()
+            .map(|v| tf(Key::TxConvertedHint, &[("amount", &self.money(v))]));
+        (self.money_in(amount, currency), hint)
     }
 
     pub fn emit(&mut self, action: Action) {

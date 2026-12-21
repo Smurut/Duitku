@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::currency::Currency;
 use crate::i18n::{t, tf, Key};
 use crate::models::{
     AppData, Budget, Category, SavingsGoal, Transaction, TxKind, MAX_AMOUNT, SCHEMA_VERSION,
@@ -154,7 +155,15 @@ fn valid_month_key(key: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn set_budget(data: &mut AppData, month: &str, category_id: &str, limit: i64) -> Result {
+/// Anggaran baru memakai `currency`; anggaran yang sudah ada hanya diubah nominalnya dan
+/// mata uangnya tetap (dikunci saat dibuat).
+pub fn set_budget(
+    data: &mut AppData,
+    month: &str,
+    category_id: &str,
+    limit: i64,
+    currency: Currency,
+) -> Result {
     positive(limit, Key::FldBudgetLimit)?;
     if !valid_month_key(month) {
         return Err(t(Key::ErrBudgetMonth).into());
@@ -168,11 +177,13 @@ pub fn set_budget(data: &mut AppData, month: &str, category_id: &str, limit: i64
         .iter_mut()
         .find(|b| b.month == month && b.category_id == category_id)
     {
+        Some(b) if b.currency != currency => return Err(t(Key::CurLocked).into()),
         Some(b) => b.limit = limit,
         None => data.budgets.push(Budget {
             month: month.to_owned(),
             category_id: category_id.to_owned(),
             limit,
+            currency,
         }),
     }
     Ok(())
@@ -218,7 +229,11 @@ pub fn upsert_goal(data: &mut AppData, mut goal: SavingsGoal) -> Result {
         return Err(t(Key::ErrSavedInvalid).into());
     }
     match data.goals.iter_mut().find(|g| g.id == goal.id) {
-        Some(existing) => *existing = goal,
+        Some(existing) => {
+            // Mata uang target dikunci saat dibuat.
+            goal.currency = existing.currency;
+            *existing = goal;
+        }
         None => data.goals.push(goal),
     }
     Ok(())
@@ -251,6 +266,26 @@ pub fn delete_goal(data: &mut AppData, id: &str) -> Result {
 }
 
 // ---------- Validasi seluruh data (dipakai saat memuat & restore) ----------
+
+/// Naikkan data hasil baca ke versi terbaru. Tidak mengubah nominal apa pun: field mata
+/// uang yang tidak ada di file lama sudah terisi IDR oleh `#[serde(default)]`.
+pub fn upgrade(data: &mut AppData) {
+    data.schema_version = SCHEMA_VERSION;
+}
+
+/// Mata uang yang dipakai oleh transaksi, anggaran, dan target tabungan.
+pub fn currencies_in_use(data: &AppData) -> Vec<Currency> {
+    let mut used: Vec<Currency> = data
+        .transactions
+        .iter()
+        .map(|t| t.currency)
+        .chain(data.budgets.iter().map(|b| b.currency))
+        .chain(data.goals.iter().map(|g| g.currency))
+        .collect();
+    used.sort();
+    used.dedup();
+    used
+}
 
 pub fn validate(data: &AppData) -> Result {
     if data.schema_version > SCHEMA_VERSION {

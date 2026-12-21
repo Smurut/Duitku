@@ -43,8 +43,14 @@ fn goal_card(ui: &mut Ui, cx: &mut PageContext, g: &SavingsGoal) {
         });
         let color = Color32::from_rgb(g.color[0], g.color[1], g.color[2]);
         let text = theme::palette(ui).text;
-        widgets::big_number(ui, &cx.money(g.saved), text);
-        widgets::muted(ui, tf(Key::SavOf, &[("amount", &cx.money(g.target))]));
+        widgets::big_number(ui, &cx.money_in(g.saved, g.currency), text);
+        widgets::muted(
+            ui,
+            tf(
+                Key::SavOf,
+                &[("amount", &cx.money_in(g.target, g.currency))],
+            ),
+        );
         widgets::progress(ui, ("goal", &g.id), g.progress(), color);
         ui.horizontal(|ui| {
             ui.label(RichText::new(widgets::percent(g.progress())).color(color));
@@ -57,7 +63,10 @@ fn goal_card(ui: &mut Ui, cx: &mut PageContext, g: &SavingsGoal) {
                 } else {
                     widgets::muted(
                         ui,
-                        tf(Key::SavShort, &[("amount", &cx.money(g.remaining()))]),
+                        tf(
+                            Key::SavShort,
+                            &[("amount", &cx.money_in(g.remaining(), g.currency))],
+                        ),
                     );
                 }
             });

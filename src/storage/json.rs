@@ -7,11 +7,15 @@ use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
+use crate::currency::RateTable;
 use crate::i18n::{t, tf, Key, Language};
 use crate::models::AppData;
 use crate::services::ledger;
 
 const DATA_FILE: &str = "duitku-data.json";
+const RATES_FILE: &str = "duitku-rates.json";
+/// Salinan file data versi 1 yang dibuat sekali sebelum data ditingkatkan ke versi 2.
+const V1_COPY: &str = "duitku-data.v1-backup.json";
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -44,9 +48,11 @@ pub fn read_data(path: &Path) -> Result<AppData, LoadError> {
     let bytes = fs::read(path).map_err(LoadError::Io)?;
     // Notepad kadang menambahkan BOM.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    let data: AppData =
+    let mut data: AppData =
         serde_json::from_slice(bytes).map_err(|e| LoadError::Invalid(e.to_string()))?;
     ledger::validate(&data).map_err(LoadError::Invalid)?;
+    // Hanya menaikkan nomor versi di memori; nominal dan mata uang (IDR) tidak berubah.
+    ledger::upgrade(&mut data);
     Ok(data)
 }
 
@@ -131,8 +137,47 @@ impl Storage {
         self.dir.join(format!("{DATA_FILE}.bak"))
     }
 
+    pub fn rates_path(&self) -> PathBuf {
+        self.dir.join(RATES_FILE)
+    }
+
+    /// Kurs tersimpan. File hilang, rusak, atau tidak masuk akal = tidak ada kurs
+    /// (tidak pernah menggagalkan pemuatan data).
+    pub fn load_rates(&self) -> Option<RateTable> {
+        let bytes = fs::read(self.rates_path()).ok()?;
+        let table: RateTable = serde_json::from_slice(&bytes).ok()?;
+        table.validate().ok()?;
+        Some(table)
+    }
+
+    pub fn save_rates(&self, table: &RateTable) -> Result<(), String> {
+        let path = self.rates_path();
+        let json = serde_json::to_vec_pretty(table).map_err(|e| e.to_string())?;
+        write_atomic(&path, &json)
+            .map_err(|e| tf(Key::ErrSave, &[("path", &path.display()), ("error", &e)]))
+    }
+
+    /// Bila file di disk masih versi 1, simpan salinannya sekali (tidak pernah ditimpa)
+    /// sebelum aplikasi menulis versi 2.
+    fn keep_v1_copy(&self) {
+        let path = self.data_path();
+        let copy = self.dir.join(V1_COPY);
+        if copy.exists() {
+            return;
+        }
+        let Ok(bytes) = fs::read(&path) else { return };
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let version = serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("schema_version").and_then(|n| n.as_u64()));
+        if version == Some(1) {
+            let _ = write_atomic(&copy, bytes);
+        }
+    }
+
     /// File belum ada = data awal kosong. File rusak = error, tidak disentuh.
     pub fn load(&self) -> Result<AppData, LoadError> {
+        self.keep_v1_copy();
         match read_data(&self.data_path()) {
             Err(LoadError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
                 // File utama hilang tetapi salinan ada: jangan diam-diam mulai kosong.
@@ -185,6 +230,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::currency::Currency;
     use crate::models::{PaymentMethod, Transaction, TxKind};
 
     fn with_one_transaction() -> AppData {
@@ -197,6 +243,7 @@ mod tests {
             category_id: "exp-makanan".into(),
             date: chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(),
             method: PaymentMethod::Qris,
+            currency: Default::default(),
             description: String::new(),
             note: "enak".into(),
         });
@@ -347,5 +394,122 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let _first = Storage::open(tmp.path().to_owned()).unwrap();
         assert!(Storage::open(tmp.path().to_owned()).is_err());
+    }
+
+    // ---------- Multi-currency: data lama dan kurs ----------
+
+    fn v1_file(dir: &Path) -> (PathBuf, AppData) {
+        let data = with_one_transaction();
+        let path = dir.join(DATA_FILE);
+        fs::write(
+            &path,
+            crate::services::multi_currency_tests::as_v1_json(&data),
+        )
+        .unwrap();
+        (path, data)
+    }
+
+    #[test]
+    fn version_1_file_is_loaded_as_idr_and_kept_untouched_until_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, original) = v1_file(tmp.path());
+        let v1_bytes = fs::read(&path).unwrap();
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(
+            loaded, original,
+            "nominal dan mata uang (IDR) tidak berubah"
+        );
+        assert_eq!(loaded.schema_version, crate::models::SCHEMA_VERSION);
+        // Membuka saja tidak menulis apa pun ke file utama.
+        assert_eq!(fs::read(&path).unwrap(), v1_bytes);
+        // Salinan versi 1 dibuat persis sama dengan aslinya.
+        assert_eq!(fs::read(tmp.path().join(V1_COPY)).unwrap(), v1_bytes);
+
+        storage.save(&loaded).unwrap();
+        let saved = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+        assert!(saved.contains("\"schema_version\": 2"));
+        assert!(saved.contains("\"currency\": \"IDR\""));
+        // Salinan v1 tidak ditimpa oleh penyimpanan versi 2, begitu juga saat dibuka lagi.
+        assert_eq!(fs::read(tmp.path().join(V1_COPY)).unwrap(), v1_bytes);
+        storage.load().unwrap();
+        assert_eq!(fs::read(tmp.path().join(V1_COPY)).unwrap(), v1_bytes);
+    }
+
+    #[test]
+    fn version_2_files_do_not_create_a_v1_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+        storage.save(&with_one_transaction()).unwrap();
+        storage.load().unwrap();
+        assert!(!tmp.path().join(V1_COPY).exists());
+    }
+
+    #[test]
+    fn restoring_an_old_backup_file_gives_idr_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, original) = v1_file(tmp.path());
+        let restored = read_data(&path).unwrap();
+        assert_eq!(restored, original);
+        assert!(restored
+            .transactions
+            .iter()
+            .all(|t| t.currency == Currency::Idr));
+    }
+
+    #[test]
+    fn new_backups_keep_currencies_and_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut data = with_one_transaction();
+        data.transactions[0].currency = Currency::Usd;
+        data.transactions[0].amount = 1_250;
+        data.settings.main_currency = Currency::Eur;
+        data.settings.auto_update_rates = false;
+        let path = tmp.path().join("backup.json");
+        crate::storage::export::export_backup(&path, &data).unwrap();
+        assert_eq!(read_data(&path).unwrap(), data);
+    }
+
+    #[test]
+    fn saved_rates_survive_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = crate::currency::rates::testing::sample_table();
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+        assert_eq!(storage.load_rates(), None);
+        storage.save_rates(&table).unwrap();
+        drop(storage);
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+        assert_eq!(storage.load_rates(), Some(table));
+    }
+
+    #[test]
+    fn broken_or_implausible_rates_are_ignored_without_hurting_the_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+        storage.save(&with_one_transaction()).unwrap();
+        for junk in ["", "not json", "{}", "[1,2,3]"] {
+            fs::write(storage.rates_path(), junk).unwrap();
+            assert_eq!(storage.load_rates(), None, "{junk:?}");
+            assert!(storage.load().is_ok());
+        }
+        // Tabel utuh tetapi kurs tidak masuk akal.
+        let mut table = crate::currency::rates::testing::sample_table();
+        table.rates.insert(Currency::Jpy, 0.0);
+        fs::write(storage.rates_path(), serde_json::to_vec(&table).unwrap()).unwrap();
+        assert_eq!(storage.load_rates(), None);
+    }
+
+    #[test]
+    fn rates_live_in_their_own_file_and_not_in_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(tmp.path().to_owned()).unwrap();
+        storage
+            .save_rates(&crate::currency::rates::testing::sample_table())
+            .unwrap();
+        storage.save(&with_one_transaction()).unwrap();
+        let data = fs::read_to_string(storage.data_path()).unwrap();
+        assert!(!data.contains("fetched_at") && !data.contains("16000"));
+        assert!(storage.rates_path().ends_with("duitku-rates.json"));
     }
 }

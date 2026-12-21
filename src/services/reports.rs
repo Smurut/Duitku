@@ -4,29 +4,25 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 
+use crate::currency::{Bag, Converter, Currency};
 use crate::i18n::{t, tf, Key};
 use crate::models::{AppData, Transaction, TxKind};
 use crate::services::ledger::month_key;
 use crate::utils::formatting::{date_long, date_short, month_abbrev, month_name};
 
+/// Total dalam mata uang utama (sudah dikonversi dengan kurs terkini).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Totals {
     pub income: i64,
     pub expense: i64,
     pub count: usize,
+    /// `true` bila ada transaksi yang belum bisa dikonversi (kurs belum tersedia).
+    pub incomplete: bool,
 }
 
 impl Totals {
     pub fn net(&self) -> i64 {
         self.income.saturating_sub(self.expense)
-    }
-
-    fn add(&mut self, tx: &Transaction) {
-        match tx.kind {
-            TxKind::Income => self.income = self.income.saturating_add(tx.amount),
-            TxKind::Expense => self.expense = self.expense.saturating_add(tx.amount),
-        }
-        self.count += 1;
     }
 }
 
@@ -43,24 +39,45 @@ impl Range {
     }
 }
 
-pub fn totals(txs: &[Transaction], range: Range) -> Totals {
-    let mut t = Totals::default();
-    txs.iter()
-        .filter(|x| range.contains(x.date))
-        .for_each(|x| t.add(x));
-    t
+/// Jumlahkan per mata uang asli lebih dulu (tepat), lalu konversi satu kali per mata uang.
+pub fn totals(txs: &[Transaction], range: Range, conv: &Converter) -> Totals {
+    let (mut income, mut expense) = (Bag::default(), Bag::default());
+    let mut count = 0;
+    for tx in txs.iter().filter(|x| range.contains(x.date)) {
+        match tx.kind {
+            TxKind::Income => income.add(tx.currency, tx.amount),
+            TxKind::Expense => expense.add(tx.currency, tx.amount),
+        }
+        count += 1;
+    }
+    let (income, a) = conv.total_main(&income);
+    let (expense, b) = conv.total_main(&expense);
+    Totals {
+        income,
+        expense,
+        count,
+        incomplete: a || b,
+    }
 }
 
-/// Saldo sampai dengan hari ini; transaksi bertanggal mendatang belum dihitung.
-pub fn balance(txs: &[Transaction], today: NaiveDate) -> i64 {
+/// Saldo (mata uang utama) sampai dengan hari ini; transaksi bertanggal mendatang belum dihitung.
+pub fn balance(txs: &[Transaction], today: NaiveDate, conv: &Converter) -> i64 {
     totals(
         txs,
         Range {
             start: NaiveDate::MIN,
             end: today,
         },
+        conv,
     )
     .net()
+}
+
+/// Jumlah transaksi dalam mata uang lain yang belum bisa dikonversi ke mata uang utama.
+pub fn unconverted_count(txs: &[Transaction], conv: &Converter) -> usize {
+    txs.iter()
+        .filter(|x| x.currency != conv.main && conv.to_main(x.amount, x.currency).is_none())
+        .count()
 }
 
 pub fn future_count(txs: &[Transaction], today: NaiveDate) -> usize {
@@ -76,17 +93,31 @@ pub fn month_range(date: NaiveDate) -> Range {
     Range { start, end }
 }
 
-/// Nominal per kategori untuk satu jenis, urut dari yang terbesar.
-pub fn by_category(txs: &[Transaction], range: Range, kind: TxKind) -> Vec<(String, i64)> {
-    let mut map: HashMap<&str, i64> = HashMap::new();
-    for t in txs
+/// Jumlah per kategori untuk satu jenis, per mata uang asli.
+fn category_bags(txs: &[Transaction], range: Range, kind: TxKind) -> HashMap<&str, Bag> {
+    let mut map: HashMap<&str, Bag> = HashMap::new();
+    for tx in txs
         .iter()
-        .filter(|t| t.kind == kind && range.contains(t.date))
+        .filter(|x| x.kind == kind && range.contains(x.date))
     {
-        let slot = map.entry(&t.category_id).or_default();
-        *slot = slot.saturating_add(t.amount);
+        map.entry(&tx.category_id)
+            .or_default()
+            .add(tx.currency, tx.amount);
     }
-    let mut list: Vec<(String, i64)> = map.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    map
+}
+
+/// Nominal per kategori (mata uang utama) untuk satu jenis, urut dari yang terbesar.
+pub fn by_category(
+    txs: &[Transaction],
+    range: Range,
+    kind: TxKind,
+    conv: &Converter,
+) -> Vec<(String, i64)> {
+    let mut list: Vec<(String, i64)> = category_bags(txs, range, kind)
+        .into_iter()
+        .map(|(k, bag)| (k.to_owned(), conv.total_main(&bag).0))
+        .collect();
     list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     list
 }
@@ -113,9 +144,13 @@ pub fn budget_level(spent: i64, limit: i64, warning_percent: u32) -> BudgetLevel
 #[derive(Debug, Clone, PartialEq)]
 pub struct BudgetStatus {
     pub category_id: String,
+    /// `limit` dan `spent` dalam satuan terkecil `currency` (mata uang anggaran).
+    pub currency: Currency,
     pub limit: i64,
     pub spent: i64,
     pub level: BudgetLevel,
+    /// Ada pengeluaran yang belum bisa dikonversi ke mata uang anggaran.
+    pub incomplete: bool,
 }
 
 impl BudgetStatus {
@@ -128,24 +163,28 @@ impl BudgetStatus {
     }
 }
 
-/// Status anggaran satu bulan, yang paling terpakai di atas.
-pub fn budget_statuses(data: &AppData, month: NaiveDate) -> Vec<BudgetStatus> {
+/// Status anggaran satu bulan, yang paling terpakai di atas. Pengeluaran dihitung dalam
+/// mata uang masing-masing anggaran, jadi persentasenya tidak bergantung mata uang utama.
+pub fn budget_statuses(data: &AppData, month: NaiveDate, conv: &Converter) -> Vec<BudgetStatus> {
     let key = month_key(month);
-    let spent: HashMap<String, i64> =
-        by_category(&data.transactions, month_range(month), TxKind::Expense)
-            .into_iter()
-            .collect();
+    let bags = category_bags(&data.transactions, month_range(month), TxKind::Expense);
     let mut list: Vec<BudgetStatus> = data
         .budgets
         .iter()
         .filter(|b| b.month == key)
         .map(|b| {
-            let spent = spent.get(&b.category_id).copied().unwrap_or(0);
+            let bag = bags
+                .get(b.category_id.as_str())
+                .copied()
+                .unwrap_or_default();
+            let (spent, incomplete) = conv.total(&bag, b.currency);
             BudgetStatus {
                 category_id: b.category_id.clone(),
+                currency: b.currency,
                 limit: b.limit,
                 spent,
                 level: budget_level(spent, b.limit, data.settings.budget_warning_percent),
+                incomplete,
             }
         })
         .collect();
@@ -241,30 +280,44 @@ pub struct TrendPoint {
 }
 
 /// Jumlahkan transaksi ke dalam deretan rentang berurutan.
-fn bucketed(txs: &[Transaction], buckets: Vec<(String, Range)>) -> Vec<TrendPoint> {
+fn bucketed(
+    txs: &[Transaction],
+    buckets: Vec<(String, Range)>,
+    conv: &Converter,
+) -> Vec<TrendPoint> {
     buckets
         .into_iter()
         .map(|(label, range)| TrendPoint {
             label,
-            totals: totals(txs, range),
+            totals: totals(txs, range, conv),
         })
         .collect()
 }
 
 /// `count` bulan terakhir sampai bulan `today`.
-pub fn monthly_trend(txs: &[Transaction], today: NaiveDate, count: u32) -> Vec<TrendPoint> {
+pub fn monthly_trend(
+    txs: &[Transaction],
+    today: NaiveDate,
+    count: u32,
+    conv: &Converter,
+) -> Vec<TrendPoint> {
     let first = today.with_day(1).unwrap_or(today);
     let buckets = (0..count)
         .rev()
         .filter_map(|back| first.checked_sub_months(Months::new(back)))
         .map(|m| (month_abbrev(m.month()), month_range(m)))
         .collect();
-    bucketed(txs, buckets)
+    bucketed(txs, buckets, conv)
 }
 
 /// Titik grafik tren untuk halaman laporan.
 /// Harian: 14 hari terakhir. Mingguan: per hari. Bulanan: per tanggal. Tahunan: per bulan.
-pub fn trend(txs: &[Transaction], period: Period, anchor: NaiveDate) -> Vec<TrendPoint> {
+pub fn trend(
+    txs: &[Transaction],
+    period: Period,
+    anchor: NaiveDate,
+    conv: &Converter,
+) -> Vec<TrendPoint> {
     let range = period.range(anchor);
     let day = |d: NaiveDate, label: String| (label, Range { start: d, end: d });
     let buckets: Vec<(String, Range)> = match period {
@@ -284,7 +337,7 @@ pub fn trend(txs: &[Transaction], period: Period, anchor: NaiveDate) -> Vec<Tren
             .map(|d| (month_abbrev(d.month()), month_range(d)))
             .collect(),
     };
-    bucketed(txs, buckets)
+    bucketed(txs, buckets, conv)
 }
 
 // ---------- Pencarian, filter, urutan ----------
@@ -321,7 +374,10 @@ pub struct Filter {
     pub sort: SortOrder,
 }
 
-pub fn query<'a>(txs: &'a [Transaction], f: &Filter) -> Vec<&'a Transaction> {
+/// Urutan terbesar/terkecil memakai nilai dalam mata uang utama; transaksi yang belum bisa
+/// dikonversi dianggap paling kecil.
+pub fn query<'a>(txs: &'a [Transaction], f: &Filter, conv: &Converter) -> Vec<&'a Transaction> {
+    let value = |x: &Transaction| conv.to_main(x.amount, x.currency);
     let needle = f.search.trim().to_lowercase();
     // Transaksi yang dibuat belakangan tampil lebih dulu bila tanggalnya sama.
     let mut list: Vec<&Transaction> = txs
@@ -339,8 +395,8 @@ pub fn query<'a>(txs: &'a [Transaction], f: &Filter) -> Vec<&'a Transaction> {
             list.reverse();
             list.sort_by(|a, b| a.date.cmp(&b.date));
         }
-        SortOrder::Largest => list.sort_by(|a, b| b.amount.cmp(&a.amount)),
-        SortOrder::Smallest => list.sort_by(|a, b| a.amount.cmp(&b.amount)),
+        SortOrder::Largest => list.sort_by(|a, b| value(b).cmp(&value(a))),
+        SortOrder::Smallest => list.sort_by(|a, b| value(a).cmp(&value(b))),
     }
     list
 }

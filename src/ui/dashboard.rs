@@ -4,6 +4,7 @@ use egui::{Align, Layout, RichText, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{charts, theme, transactions, widgets, Action, Page, PageContext};
+use crate::currency::Bag;
 use crate::i18n::{t, tf, Key};
 use crate::models::TxKind;
 use crate::services::ledger::find_category;
@@ -23,8 +24,13 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext) {
 
     let data = cx.data;
     let range = reports::month_range(today);
-    let month = reports::totals(&data.transactions, range);
-    let balance = reports::balance(&data.transactions, today);
+    let (month, balance) = {
+        let conv = cx.conv();
+        (
+            reports::totals(&data.transactions, range, &conv),
+            reports::balance(&data.transactions, today, &conv),
+        )
+    };
     let future = reports::future_count(&data.transactions, today);
     let month_label = format!("{} {}", month_name(today.month()), today.year());
     let p = theme::palette(ui);
@@ -34,6 +40,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext) {
     } else {
         t(Key::DashBalanceHint).to_owned()
     };
+    rates_banner(ui, cx);
     let cards = [
         (
             ph::WALLET,
@@ -106,12 +113,13 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext) {
     pair(ui, two, cx, budget_card, goals_card);
 
     if !data.transactions.is_empty() {
+        let recent: Vec<_> = reports::query(&data.transactions, &Filter::default(), &cx.conv())
+            .into_iter()
+            .take(6)
+            .collect();
         widgets::card(ui, |ui| {
             section_title(ui, cx, t(Key::DashRecent), Page::Transactions);
-            for t in reports::query(&data.transactions, &Filter::default())
-                .into_iter()
-                .take(6)
-            {
+            for t in recent {
                 transactions::row(ui, cx, t, false);
             }
         });
@@ -151,16 +159,32 @@ fn section_title(ui: &mut Ui, cx: &mut PageContext, title: &str, page: Page) {
     });
 }
 
+/// Peringatan bila ada transaksi dalam mata uang lain yang belum bisa dikonversi.
+fn rates_banner(ui: &mut Ui, cx: &PageContext) {
+    let missing = reports::unconverted_count(&cx.data.transactions, &cx.conv());
+    if missing > 0 {
+        ui.colored_label(
+            theme::palette(ui).warning,
+            format!(
+                "{}  {}",
+                ph::WARNING,
+                tf(Key::RatesMissingBanner, &[("n", &missing)])
+            ),
+        );
+        ui.add_space(6.0);
+    }
+}
+
 fn trend_card(ui: &mut Ui, cx: &mut PageContext) {
     widgets::card(ui, |ui| {
         widgets::card_title(ui, t(Key::DashTrendTitle));
-        let points = reports::monthly_trend(&cx.data.transactions, cx.today, 6);
+        let points = reports::monthly_trend(&cx.data.transactions, cx.today, 6, &cx.conv());
         charts::income_expense(ui, "dash_trend", &points, &cx.data.settings, 190.0);
     });
 }
 
 pub fn expense_slices(cx: &PageContext, range: reports::Range) -> Vec<charts::Slice> {
-    reports::by_category(&cx.data.transactions, range, TxKind::Expense)
+    reports::by_category(&cx.data.transactions, range, TxKind::Expense, &cx.conv())
         .into_iter()
         .map(|(id, value)| {
             let c = find_category(cx.data, &id);
@@ -193,7 +217,7 @@ fn category_card(ui: &mut Ui, cx: &mut PageContext) {
 fn budget_card(ui: &mut Ui, cx: &mut PageContext) {
     widgets::card(ui, |ui| {
         section_title(ui, cx, t(Key::DashBudgetTitle), Page::Budgets);
-        let list = reports::budget_statuses(cx.data, cx.today);
+        let list = reports::budget_statuses(cx.data, cx.today, &cx.conv());
         if list.is_empty() {
             widgets::empty_state(
                 ui,
@@ -203,8 +227,15 @@ fn budget_card(ui: &mut Ui, cx: &mut PageContext) {
             );
             return;
         }
-        let limit = list.iter().fold(0i64, |a, b| a.saturating_add(b.limit));
-        let spent = list.iter().fold(0i64, |a, b| a.saturating_add(b.spent));
+        // Anggaran bisa berbeda mata uang: jumlahkan per mata uang, lalu ke mata uang utama.
+        let (mut limit_bag, mut spent_bag) = (Bag::default(), Bag::default());
+        for b in &list {
+            limit_bag.add(b.currency, b.limit);
+            spent_bag.add(b.currency, b.spent);
+        }
+        let conv = cx.conv();
+        let limit = conv.total_main(&limit_bag).0;
+        let spent = conv.total_main(&spent_bag).0;
         let over = list
             .iter()
             .filter(|b| b.level == reports::BudgetLevel::Over)

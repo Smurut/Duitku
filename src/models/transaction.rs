@@ -1,6 +1,8 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::currency::Currency;
+
 use crate::i18n::{t, Key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +60,11 @@ impl PaymentMethod {
 pub struct Transaction {
     pub id: String,
     pub name: String,
+    /// Satuan terkecil `currency` (IDR: rupiah, USD: sen). Tidak pernah diubah oleh konversi.
     pub amount: i64,
+    /// File lama tanpa field ini dibaca sebagai IDR.
+    #[serde(default)]
+    pub currency: Currency,
     pub kind: TxKind,
     pub category_id: String,
     pub date: NaiveDate,

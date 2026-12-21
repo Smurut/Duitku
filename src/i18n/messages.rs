@@ -66,7 +66,7 @@ messages! {
     NavSavings { id: "Target Tabungan", en: "Savings Goals" },
     NavReports { id: "Laporan", en: "Reports" },
     NavSettings { id: "Pengaturan", en: "Settings" },
-    SidebarFooter { id: "v{version} · offline", en: "v{version} · offline" },
+    SidebarFooter { id: "v{version}", en: "v{version}" },
 
     // ----- Metode pembayaran -----
     PayCash { id: "Tunai", en: "Cash" },
@@ -314,7 +314,7 @@ messages! {
         en: "Applies immediately, no restart needed.",
     },
     SetCurrency { id: "Format mata uang", en: "Currency format" },
-    SetShowDecimals { id: "Tampilkan desimal (,00)", en: "Show decimals (,00)" },
+    SetShowDecimals { id: "Tampilkan desimal pada Rupiah", en: "Show decimals on Rupiah" },
     SetExample { id: "Contoh: {example}", en: "Example: {example}" },
     SetDisplay { id: "Preferensi tampilan", en: "Display preferences" },
     SetScale { id: "Skala antarmuka", en: "Interface scale" },
@@ -342,8 +342,8 @@ messages! {
     SetAbout { id: "Tentang", en: "About" },
     SetVersion { id: "DuitKu versi {version}", en: "DuitKu version {version}" },
     SetAboutText {
-        id: "Pengelola keuangan pribadi. Offline sepenuhnya, data hanya di komputermu.",
-        en: "Personal finance manager. Fully offline, your data stays on your computer.",
+        id: "Pengelola keuangan pribadi. Data hanya di komputermu; satu-satunya akses internet adalah pembaruan kurs, yang bisa dimatikan.",
+        en: "Personal finance manager. Your data stays on your computer; the only internet access is the exchange-rate update, which you can turn off.",
     },
     SetShortcuts {
         id: "Pintasan: Ctrl+N transaksi baru, Ctrl+Enter simpan, Esc tutup dialog.",
@@ -355,8 +355,8 @@ messages! {
     FormTxNew { id: "Transaksi baru", en: "New transaction" },
     FieldTxName { id: "Nama transaksi *", en: "Transaction name *" },
     FieldTxNameHint { id: "contoh: Makan siang", en: "e.g. Lunch" },
-    FieldAmountRp { id: "Nominal (Rp) *", en: "Amount (Rp) *" },
-    FieldAmountHint { id: "contoh: 150.000", en: "e.g. 150.000" },
+    FieldAmountReq { id: "Nominal *", en: "Amount *" },
+    FieldAmountHint { id: "contoh: {example}", en: "e.g. {example}" },
     FieldCategory { id: "Kategori", en: "Category" },
     FieldMethod { id: "Metode pembayaran", en: "Payment method" },
     FieldDate { id: "Tanggal", en: "Date" },
@@ -379,17 +379,16 @@ messages! {
         id: "Kategori ini sudah punya anggaran; menyimpan akan menggantinya.",
         en: "This category already has a budget; saving will replace it.",
     },
-    FieldBudgetLimit { id: "Batas pengeluaran (Rp)", en: "Spending limit (Rp)" },
+    FieldBudgetLimit { id: "Batas pengeluaran", en: "Spending limit" },
     GoalFormEdit { id: "Edit target", en: "Edit goal" },
     GoalFormNew { id: "Target tabungan baru", en: "New savings goal" },
     FieldGoalName { id: "Nama target *", en: "Goal name *" },
     FieldGoalNameHint { id: "contoh: Membeli laptop", en: "e.g. Buy a laptop" },
-    FieldGoalTarget { id: "Nominal target (Rp) *", en: "Target amount (Rp) *" },
-    FieldGoalSaved { id: "Sudah terkumpul (Rp)", en: "Already saved (Rp)" },
+    FieldGoalTarget { id: "Nominal target *", en: "Target amount *" },
+    FieldGoalSaved { id: "Sudah terkumpul", en: "Already saved" },
     ContribSaved { id: "Terkumpul saat ini: {amount}", en: "Saved so far: {amount}" },
     ContribAdd { id: "Tambah dana", en: "Add funds" },
     ContribWithdraw { id: "Tarik dana", en: "Withdraw funds" },
-    FieldContribAmount { id: "Nominal (Rp)", en: "Amount (Rp)" },
     ConfirmTypePrompt { id: "Ketik {word} untuk melanjutkan:", en: "Type {word} to continue:" },
 
     // ----- Konfirmasi -----
@@ -569,8 +568,8 @@ messages! {
         en: "Invalid amount. Valid examples: 1500000 or 1.500.000",
     },
     ErrAmountWhole {
-        id: "Rupiah harus bilangan bulat (tanpa sen).",
-        en: "Rupiah amounts must be whole numbers (no cents).",
+        id: "Mata uang ini harus bilangan bulat (tanpa desimal).",
+        en: "This currency must be a whole number (no decimals).",
     },
 
     // ----- Penyimpanan dan ekspor -----
@@ -611,4 +610,64 @@ messages! {
     ErrWriteCsv { id: "Gagal menulis CSV: {error}", en: "Failed to write CSV: {error}" },
     ErrWriteBackup { id: "Gagal menulis backup: {error}", en: "Failed to write backup: {error}" },
     CsvMethod { id: "Metode Pembayaran", en: "Payment Method" },
+    // ----- Multi-currency -----
+    CurIdr { id: "Rupiah Indonesia", en: "Indonesian Rupiah" },
+    CurUsd { id: "Dolar Amerika Serikat", en: "US Dollar" },
+    CurEur { id: "Euro", en: "Euro" },
+    CurGbp { id: "Poundsterling Inggris", en: "British Pound" },
+    CurJpy { id: "Yen Jepang", en: "Japanese Yen" },
+    CurSgd { id: "Dolar Singapura", en: "Singapore Dollar" },
+    FldCurrency { id: "Mata uang", en: "Currency" },
+    CurLocked {
+        id: "Mata uang dikunci setelah dibuat.",
+        en: "The currency is locked once created.",
+    },
+    ErrAmountDecimals {
+        id: "Nominal maksimal {n} angka desimal.",
+        en: "Amount can have at most {n} decimal places.",
+    },
+    SetMainCurrency { id: "Mata uang utama", en: "Main currency" },
+    SetMainCurrencyHelp {
+        id: "Semua total, saldo, dan grafik ditampilkan dalam mata uang ini. Nominal asli setiap transaksi tidak berubah.",
+        en: "All totals, balances, and charts are shown in this currency. The original amount of every transaction stays unchanged.",
+    },
+    SetMainCurrencyNeedRates {
+        id: "Perbarui kurs dulu untuk memilih mata uang lain sebagai mata uang utama.",
+        en: "Update the exchange rates first to choose another main currency.",
+    },
+    SetRates { id: "Kurs mata uang", en: "Exchange rates" },
+    SetAutoRates { id: "Perbarui kurs otomatis", en: "Update exchange rates automatically" },
+    SetAutoRatesHelp {
+        id: "Mengambil kurs dari internet (Frankfurter, tanpa kunci API). Yang dikirim hanya kode mata uang. Matikan agar aplikasi tetap 100% offline.",
+        en: "Fetches rates from the internet (Frankfurter, no API key). Only currency codes are sent. Turn it off to keep the app fully offline.",
+    },
+    RatesUpdateNow { id: "Perbarui sekarang", en: "Update now" },
+    RatesUpdating { id: "Memperbarui kurs…", en: "Updating rates…" },
+    RatesUpdated { id: "Kurs berhasil diperbarui.", en: "Exchange rates updated." },
+    RatesFailedNetwork {
+        id: "Gagal memperbarui kurs: tidak ada koneksi internet.",
+        en: "Could not update rates: no internet connection.",
+    },
+    RatesFailedBad {
+        id: "Gagal memperbarui kurs: jawaban server tidak valid.",
+        en: "Could not update rates: the server's answer was not valid.",
+    },
+    RatesNone {
+        id: "Belum ada kurs tersimpan. Transaksi dalam mata uang lain belum bisa dijumlahkan.",
+        en: "No exchange rates saved yet. Transactions in other currencies cannot be added up yet.",
+    },
+    RatesLastUpdate { id: "Terakhir diperbarui: {time}", en: "Last updated: {time}" },
+    RatesUsingStored {
+        id: "Memakai kurs tersimpan dari {time}.",
+        en: "Using the saved rates from {time}.",
+    },
+    RatesDetails {
+        id: "Tanggal kurs {date} · sumber {source}",
+        en: "Rate date {date} · source {source}",
+    },
+    RatesMissingBanner {
+        id: "Kurs belum tersedia: {n} transaksi dalam mata uang lain belum ikut dihitung. Perbarui kurs di Pengaturan.",
+        en: "Rates are not available, so transactions in other currencies ({n}) are not included yet. Update the rates in Settings.",
+    },
+    TxConvertedHint { id: "setara {amount}", en: "about {amount}" },
 }

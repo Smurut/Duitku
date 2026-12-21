@@ -21,7 +21,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
         to: Some(range.end),
         ..Default::default()
     };
-    let list = reports::query(&data.transactions, &filter);
+    let list = reports::query(&data.transactions, &filter, &cx.conv());
 
     widgets::page_header(ui, t(Key::NavReports), t(Key::RepSubtitle), |ui| {
         if widgets::primary_button(
@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
         state.anchor = state.period.shift(state.anchor, step);
     }
 
-    let totals = reports::totals(&data.transactions, range);
+    let totals = reports::totals(&data.transactions, range, &cx.conv());
     let p = theme::palette(ui);
     let slices = dashboard::expense_slices(cx, range);
     let (top_name, top_hint) = match slices.first() {
@@ -132,7 +132,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext, state: &mut ReportsState) {
                 t(Key::RepTrend)
             },
         );
-        let points = reports::trend(&data.transactions, state.period, state.anchor);
+        let points = reports::trend(&data.transactions, state.period, state.anchor, &cx.conv());
         // ID berbeda per periode agar batas sumbu tidak terbawa.
         let id = format!("report_trend_{}", state.period.label());
         charts::income_expense(ui, &id, &points, &data.settings, 220.0);

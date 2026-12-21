@@ -7,7 +7,7 @@ use super::theme;
 use crate::i18n::{t, Key};
 use crate::models::Settings;
 use crate::services::reports::TrendPoint;
-use crate::utils::formatting::{money, money_short};
+use crate::utils::formatting::{money, money_short_in};
 
 /// Batang pemasukan dan pengeluaran berdampingan.
 pub fn income_expense(
@@ -18,6 +18,7 @@ pub fn income_expense(
     height: f32,
 ) {
     let p = theme::palette(ui);
+    let currency = settings.main_currency;
     let series = |name: &str, offset: f64, color: Color32, pick: fn(&TrendPoint) -> i64| {
         let bars = points
             .iter()
@@ -98,7 +99,7 @@ pub fn income_expense(
             if mark.value < 0.0 {
                 String::new()
             } else {
-                money_short(mark.value)
+                money_short_in(mark.value, currency)
             }
         })
         .show(ui, |plot| {
@@ -164,12 +165,11 @@ fn ring(ui: &mut Ui, slices: &[Slice], total: i64, settings: &Settings) {
     );
     let text = format!(
         "{}{}",
-        if settings.currency_style == crate::models::CurrencyStyle::Code {
-            "IDR "
-        } else {
-            "Rp"
+        match settings.currency_style {
+            crate::models::CurrencyStyle::Code => format!("{} ", settings.main_currency.code()),
+            _ => settings.main_currency.symbol().to_owned(),
         },
-        money_short(total as f64)
+        money_short_in(total as f64, settings.main_currency)
     );
     painter.text(
         center + vec2(0.0, 9.0),

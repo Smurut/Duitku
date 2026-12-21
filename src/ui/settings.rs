@@ -4,8 +4,11 @@ use egui::{RichText, Ui};
 use egui_phosphor::regular as ph;
 
 use super::{theme, widgets, Action, PageContext};
+use crate::currency::{Currency, RateStatus};
 use crate::i18n::{t, tf, Key, Language};
-use crate::models::{CurrencyStyle, ThemeChoice};
+use crate::models::{CurrencyStyle, Settings, ThemeChoice};
+use crate::services::ledger::currencies_in_use;
+use crate::utils::formatting::{datetime_short, money_in, rate_text};
 
 pub fn show(ui: &mut Ui, cx: &mut PageContext) {
     widgets::page_header(ui, t(Key::NavSettings), t(Key::SetSubtitle), |_| {});
@@ -37,19 +40,7 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext) {
         widgets::muted(ui, t(Key::SetLanguageHelp));
     });
 
-    widgets::card(ui, |ui| {
-        widgets::card_title(ui, t(Key::SetCurrency));
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut s.currency_style, CurrencyStyle::Compact, "Rp1.500.000");
-            ui.radio_value(&mut s.currency_style, CurrencyStyle::Spaced, "Rp 1.500.000");
-            ui.radio_value(&mut s.currency_style, CurrencyStyle::Code, "IDR 1.500.000");
-        });
-        ui.checkbox(&mut s.show_decimals, t(Key::SetShowDecimals));
-        ui.label(tf(
-            Key::SetExample,
-            &[("example", &crate::utils::formatting::money(1_500_000, &s))],
-        ));
-    });
+    currency_cards(ui, cx, &mut s);
 
     widgets::card(ui, |ui| {
         widgets::card_title(ui, t(Key::SetDisplay));
@@ -133,5 +124,139 @@ pub fn show(ui: &mut Ui, cx: &mut PageContext) {
         ));
         widgets::muted(ui, t(Key::SetAboutText));
         widgets::muted(ui, t(Key::SetShortcuts));
+    });
+}
+
+/// Kartu mata uang utama, format tampilan, dan kurs.
+fn currency_cards(ui: &mut Ui, cx: &mut PageContext, s: &mut Settings) {
+    let used = currencies_in_use(cx.data);
+    let conv = cx.conv();
+
+    widgets::card(ui, |ui| {
+        widgets::card_title(ui, t(Key::SetMainCurrency));
+        let mut blocked = false;
+        ui.horizontal_wrapped(|ui| {
+            for c in Currency::ALL {
+                let allowed = conv.can_show_in(&used, c);
+                blocked |= !allowed;
+                ui.add_enabled_ui(allowed, |ui| {
+                    ui.selectable_value(
+                        &mut s.main_currency,
+                        c,
+                        format!("{} {}", c.code(), c.symbol()),
+                    )
+                    .on_hover_text(c.label());
+                });
+            }
+        });
+        widgets::muted(ui, t(Key::SetMainCurrencyHelp));
+        if blocked {
+            ui.colored_label(
+                theme::palette(ui).warning,
+                format!("{}  {}", ph::WARNING, t(Key::SetMainCurrencyNeedRates)),
+            );
+        }
+    });
+
+    widgets::card(ui, |ui| {
+        widgets::card_title(ui, t(Key::SetCurrency));
+        // Contoh tampilan memakai mata uang utama yang dipilih.
+        let sample = 1_500_000 * s.main_currency.minor_per_major();
+        fn example(base: &Settings, style: CurrencyStyle, sample: i64) -> String {
+            let shown = Settings {
+                currency_style: style,
+                ..base.clone()
+            };
+            money_in(sample, shown.main_currency, &shown)
+        }
+        ui.horizontal_wrapped(|ui| {
+            for style in [
+                CurrencyStyle::Compact,
+                CurrencyStyle::Spaced,
+                CurrencyStyle::Code,
+            ] {
+                let label = example(s, style, sample);
+                ui.radio_value(&mut s.currency_style, style, label);
+            }
+        });
+        ui.checkbox(&mut s.show_decimals, t(Key::SetShowDecimals));
+        ui.label(tf(
+            Key::SetExample,
+            &[("example", &example(s, s.currency_style, sample))],
+        ));
+    });
+
+    widgets::card(ui, |ui| {
+        widgets::card_title(ui, t(Key::SetRates));
+        ui.checkbox(&mut s.auto_update_rates, t(Key::SetAutoRates));
+        widgets::muted(ui, t(Key::SetAutoRatesHelp));
+        ui.add_space(4.0);
+
+        let updating = cx.rates.status == RateStatus::Updating;
+        match &cx.rates.table {
+            Some(table) => {
+                let time = datetime_short(table.fetched_at);
+                ui.label(tf(Key::RatesLastUpdate, &[("time", &time)]));
+                widgets::muted(
+                    ui,
+                    tf(
+                        Key::RatesDetails,
+                        &[("date", &table.rate_date), ("source", &table.source)],
+                    ),
+                );
+                for c in Currency::ALL.into_iter().filter(|c| *c != s.main_currency) {
+                    if let Some(rate) = table.rate_between(s.main_currency, c) {
+                        widgets::muted(
+                            ui,
+                            format!(
+                                "1 {} = {} {}",
+                                s.main_currency.code(),
+                                rate_text(rate),
+                                c.code()
+                            ),
+                        );
+                    }
+                }
+            }
+            None => {
+                ui.label(t(Key::RatesNone));
+            }
+        }
+        match &cx.rates.status {
+            RateStatus::Updating => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t(Key::RatesUpdating));
+                });
+            }
+            RateStatus::Failed(error) => {
+                ui.colored_label(
+                    theme::palette(ui).warning,
+                    format!("{}  {}", ph::WARNING, super::rate_failure_text(error)),
+                );
+                if let Some(table) = &cx.rates.table {
+                    ui.label(tf(
+                        Key::RatesUsingStored,
+                        &[("time", &datetime_short(table.fetched_at))],
+                    ));
+                }
+            }
+            RateStatus::Updated => {
+                widgets::muted(ui, t(Key::RatesUpdated));
+            }
+            RateStatus::Idle => {}
+        }
+        ui.add_enabled_ui(!updating, |ui| {
+            if ui
+                .button(format!(
+                    "{}  {}",
+                    ph::ARROWS_CLOCKWISE,
+                    t(Key::RatesUpdateNow)
+                ))
+                .clicked()
+            {
+                cx.emit(Action::RefreshRates);
+            }
+        });
     });
 }

@@ -191,7 +191,7 @@ mod tests {
     fn english_actually_differs_for_ui_text() {
         // Mencegah teks Indonesia yang tersalin ke kolom English.
         // Teks yang memang sama di kedua bahasa.
-        const NEUTRAL: [Key; 1] = [Key::SidebarFooter];
+        const NEUTRAL: [Key; 2] = [Key::SidebarFooter, Key::CurEur];
         let same: Vec<_> = Key::ALL
             .iter()
             .filter(|k| !NEUTRAL.contains(k))
