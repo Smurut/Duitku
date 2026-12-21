@@ -135,3 +135,7 @@ mengirim `Action` ke `app.rs`.
 - **Kurs terkini, bukan kurs historis**: total historis ikut bergeser bila kurs berubah. Kurs terkunci per
   transaksi adalah pengembangan lanjutan.
 - **Alamat API**: `DUITKU_RATES_URL` dapat mengganti alamat (untuk pengujian dengan server lokal).
+
+## Screenshots
+
+![DuitKu Dashboard](assets/screenshots/dashboard.png)
