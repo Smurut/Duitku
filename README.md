@@ -116,3 +116,6 @@ Business logic is located in `services/` without UI dependencies. UI pages only 
 ## Screenshots
 
 ![DuitKu Dashboard](assets/screenshots/dashboard.png)
+## About
+
+A lightweight personal finance desktop application built with Rust. Manage transactions, budgets, savings goals, reports, and multiple currencies with secure local data storage.
