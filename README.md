@@ -72,7 +72,7 @@ To change the data directory, set the `DUITKU_DATA_DIR` environment variable.
 ### Data Safety
 
 - Every change is saved automatically.
-- Atomic storage: data is written to a temporary file, `fsync` is performed, and then the file is renamed. The previous file remains safe if the application closes unexpectedly. A previous version is saved as `.bak`.
+- Atomic storage: data is written to a temporary file, `fsync` is performed, and then the file is renamed. This approach helps reduce the risk of data loss. A previous version is saved as `.bak`.
 - If the data file is corrupted, DuitKu **does not overwrite it**. You can restore the `.bak` file, restore from a backup, or start fresh (the corrupted file is copied first).
 - Restore and reset operations always create a dated safety backup beforehand.
 - Only one DuitKu window can be opened for each data directory to prevent conflicting writes.
